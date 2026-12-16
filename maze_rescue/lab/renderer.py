@@ -34,6 +34,10 @@ class Painter:
         """A colour every cell currently has, if there is one (lets a full repaint use a single fill)."""
         return None
 
+    def marker(self, cell: Cell) -> style.Color | None:
+        """Colour of a small dot drawn in the middle of ``cell``, if any."""
+        return None
+
     def wall_color(self, a: Cell, b: Cell | None) -> style.Color:
         """Colour of the wall between ``a`` and ``b`` (``None`` for the outer border)."""
         return style.WALL
@@ -53,7 +57,7 @@ class GenerationPainter(Painter):
     def color(self, cell: Cell) -> style.Color:
         run = self.run
         order = run.visit_order.get(cell)
-        if run.joined(cell):
+        if self.joined(cell):
             if order is None or run.prefilled:
                 return style.FLOOR
             # Subtle tint by join order shows how the maze grew.
@@ -62,25 +66,47 @@ class GenerationPainter(Painter):
             return style.GEN_FRONTIER
         return style.ROCK
 
+    def joined(self, cell: Cell) -> bool:
+        """Fast :meth:`GenerationRun.joined` for the paint loop (reads the wall bitmask directly)."""
+        run = self.run
+        return (
+            run.prefilled
+            or run.done
+            or cell in run.visit_order
+            or bool(self.maze._open[cell[0] * self.maze.cols + cell[1]])
+        )
+
     def wall_color(self, a: Cell, b: Cell | None) -> style.Color:
         # Walls between two untouched cells are dimmed so the growing maze stands out.
-        joined = self.run.joined
+        joined = self.joined
         return style.WALL if joined(a) or (b is not None and joined(b)) else style.WALL_DIM
 
     def take_dirty(self) -> tuple[bool, set[Cell]]:
         full, dirty = super().take_dirty()
         if dirty and not self.run.prefilled:
-            # A cell joining the maze brightens the walls it shares with its neighbours.
+            # A cell joining the maze brightens the walls it shares with neighbours that
+            # are not in the maze yet (walls next to joined cells are already bright).
+            joined = self.joined
             for cell in list(dirty):
-                dirty.update(self.maze.neighbors(cell))
+                dirty.update(n for n in self.maze.neighbors(cell) if not joined(n))
         return full, dirty
 
 
 class SolvePainter(Painter):
-    def __init__(self, run: AlgorithmRun, maze: Maze, *, weighted: bool) -> None:
+    """Colours a solver's search: cells it explored take the solver's own colour, darker = earlier.
+
+    Cells waiting in the open set get a small white dot. Once the run is over the
+    dots are cleared so the final route stands out.
+    """
+
+    LEVELS = 64
+
+    def __init__(self, run: AlgorithmRun, maze: Maze, *, weighted: bool, color: style.Color = style.ACCENT) -> None:
         super().__init__(run, maze)
         self.weighted = weighted
-        self.heat_span = max(1, len(maze) // 2)
+        self.heat_span = max(1, len(maze) * 2 // 5)
+        self.ramp = style.explored_ramp(color, self.LEVELS)
+        self._final = False
 
     def uniform_color(self) -> style.Color | None:
         run = self.run
@@ -89,17 +115,25 @@ class SolvePainter(Painter):
     def color(self, cell: Cell) -> style.Color:
         run = self.run
         order = run.visit_order.get(cell)
-        cost = self.maze.cost(cell) if self.weighted else 1
-        if order is not None:
-            # Normalised by maze size (not by this run's total) so the same
-            # colour means the same moment in every pane of a race; the scale
-            # tops out once half the maze has been expanded.
-            color = style.heat(order / self.heat_span)
-        elif cell in run.frontier:
-            color = style.FRONTIER
-        else:
-            return style.terrain_floor(cost)
-        return style.shade(color, style.terrain_factor(cost)) if cost > 1 else color
+        if order is None:
+            return style.terrain_floor(self.maze.cost(cell)) if self.weighted else style.FLOOR
+        # Normalised by maze size (not by this run's total) so the same shade
+        # means the same moment in every pane of a race.
+        color = self.ramp[min(self.LEVELS - 1, order * self.LEVELS // self.heat_span)]
+        return color
+
+    def marker(self, cell: Cell) -> style.Color | None:
+        run = self.run
+        if not run.done and cell in run.frontier and cell not in run.visit_order:
+            return style.NEXT_DOT
+        return None
+
+    def take_dirty(self) -> tuple[bool, set[Cell]]:
+        full, dirty = super().take_dirty()
+        if self.run.done and not self._final:
+            self._final = True
+            dirty |= self.run.frontier
+        return full, dirty
 
 
 def cell_size_for(rows: int, cols: int, width: int, height: int) -> int:
@@ -127,6 +161,7 @@ class MazeView:
         *,
         static_walls: bool = False,
         walls: pygame.Surface | None = None,
+        terrain: bool = False,
     ) -> None:
         self.maze = maze
         self.painter = painter
@@ -134,6 +169,7 @@ class MazeView:
         self.cs = cs = cell_size_for(maze.rows, maze.cols, rect.w, rect.h)
         self.t = max(1, round(cs / 7))
         self.pad = self.t
+        self.dot_inset = max(2, cs * 2 // 3)
         size = (maze.cols * cs + 2 * self.pad, maze.rows * cs + 2 * self.pad)
         self.surface = self._new_surface(size)
         self.rect = self.surface.get_rect(center=rect.center)
@@ -145,6 +181,8 @@ class MazeView:
                 walls = self._new_surface(size)
                 walls.fill(_KEY)
                 walls.set_colorkey(_KEY)
+                if terrain:
+                    self._mud(walls)
                 for cell in maze.cells():
                     self._walls(cell, walls)
             self.walls = walls
@@ -174,13 +212,36 @@ class MazeView:
         return cell if self.maze.in_bounds(cell) else None
 
     # -------------------------------------------------------------- painting
+    def _mud(self, surf: pygame.Surface) -> None:
+        """Diagonal brown stripes on costly cells (more stripes = higher cost).
+
+        They live in the colour-keyed wall layer, so mud stays visible on top of
+        explored cells without changing their colour (shade means time, not cost).
+        """
+        cs = self.cs
+        width = max(1, cs // 7)
+        for cell in self.maze.cells():
+            cost = self.maze.cost(cell)
+            if cost <= 1:
+                continue
+            rect = self.cell_rect(cell)
+            surf.set_clip(rect)
+            stripes = 1 + (cost - 1) * 3 // 8
+            for i in range(stripes):
+                off = (i + 1) * 2 * cs // (stripes + 1) - cs // 2
+                a = (rect.x + off - cs // 2, rect.bottom + cs // 2)
+                b = (rect.x + off + cs, rect.y - cs // 2)
+                pygame.draw.line(surf, style.MUD_STRIPE, a, b, width + 1)
+        surf.set_clip(None)
+
     def _walls(self, cell: Cell, surf: pygame.Surface) -> None:
         r, c = cell
         cs, t, pad = self.cs, self.t, self.pad
         h = t // 2
         x0, y0 = pad + c * cs, pad + r * cs
         maze, color = self.maze, self.painter.wall_color
-        mask = int(maze.open_directions(cell))
+        # Hot path: read the wall bitmask directly instead of building a Direction flag per call.
+        mask = maze._open[r * maze.cols + c]
         if not mask & _E:
             surf.fill(color(cell, (r, c + 1) if c + 1 < maze.cols else None), (x0 + cs - h, y0 - h, t, cs + t))
         if not mask & _S:
@@ -197,9 +258,13 @@ class MazeView:
         if uniform is not None:
             surf.fill(uniform, (self.pad, self.pad, self.maze.cols * self.cs, self.maze.rows * self.cs))
         else:
-            color = self.painter.color
+            color, marker = self.painter.color, self.painter.marker
             for cell in self.maze.cells():
-                surf.fill(color(cell), self.cell_rect(cell))
+                rect = self.cell_rect(cell)
+                surf.fill(color(cell), rect)
+                dot = marker(cell)
+                if dot is not None:
+                    surf.fill(dot, rect.inflate(-self.dot_inset, -self.dot_inset))
         if self.walls is not None:
             surf.blit(self.walls, (0, 0))
         else:
@@ -208,9 +273,13 @@ class MazeView:
 
     def paint(self, cells: set[Cell]) -> None:
         surf, maze, color, walls = self.surface, self.maze, self.painter.color, self.walls
+        marker, inset = self.painter.marker, self.dot_inset
         for cell in cells:
             rect = self.cell_rect(cell)
             surf.fill(color(cell), rect)
+            dot = marker(cell)
+            if dot is not None:
+                surf.fill(dot, rect.inflate(-inset, -inset))
             if walls is not None:
                 surf.blit(walls, rect, rect)
                 continue
@@ -252,6 +321,21 @@ class MazeView:
         pygame.draw.circle(target, style.OUTLINE, (x, y), radius + 2)
         pygame.draw.circle(target, color, (x, y), radius)
         pygame.draw.circle(target, (255, 255, 255), (x, y), max(1, radius // 3))
+
+    def draw_tag(self, target: pygame.Surface, cell: Cell, label: str, color: style.Color) -> None:
+        """A small pill label (e.g. START / GOAL) next to ``cell``, kept inside the view."""
+        surf = style.text(label, 12, style.OUTLINE)
+        w, h = surf.get_width() + 10, surf.get_height() + 2
+        x, y = self.cell_center(cell)
+        gap = max(4, int(self.cs * 0.42)) + 4
+        tag = pygame.Rect(0, 0, w, h)
+        tag.midleft = (x + gap, y)
+        if tag.right > self.rect.right - 2:
+            tag.midright = (x - gap, y)
+        tag.clamp_ip(self.rect)
+        pygame.draw.rect(target, style.OUTLINE, tag.inflate(4, 4), border_radius=7)
+        pygame.draw.rect(target, color, tag, border_radius=6)
+        target.blit(surf, surf.get_rect(center=(tag.centerx, tag.centery + 1)))
 
     def draw_path(self, target: pygame.Surface, path: tuple[Cell, ...], color: style.Color, progress: float) -> None:
         if len(path) < 2 or progress <= 0:

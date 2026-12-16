@@ -14,7 +14,6 @@ screenshots show every registered solver. The GIF needs Pillow
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import sys
 from pathlib import Path
@@ -30,24 +29,18 @@ import pygame  # noqa: E402
 from maze_rescue.algorithms import GENERATORS  # noqa: E402
 from maze_rescue.app import App  # noqa: E402
 from maze_rescue.config import Settings  # noqa: E402
-from maze_rescue.lab.scene import LabScene, Phase  # noqa: E402
+from maze_rescue.lab.scene import DEFAULT_SIZE, LabScene, Phase  # noqa: E402
 
 FPS = 60
 
 
-def slider_for(rate: float) -> float:
-    """Inverse of ``speed_from_slider`` (1..1000 steps/s on a log scale)."""
-    return min(0.96, max(0.0, math.log10(max(1.0, rate)) / 3))  # stay below the "instant" snap
-
-
 class Capture:
     def __init__(self, seed: int, generator: str, size: int) -> None:
-        self.app = App(Settings(music=False, generator=generator))
-        self.seed, self.size = seed, size
-        self.race_fraction = 0.6
+        self.app = App(Settings(music=False))
+        self.seed, self.generator, self.size = seed, generator, size
 
-    def scene(self, *, weighted: bool = False) -> LabScene:
-        scene = LabScene(self.app, seed=self.seed)
+    def scene(self, *, weighted: bool = False, generator: str | None = None, tip: bool = False) -> LabScene:
+        scene = LabScene(self.app, seed=self.seed, generator=generator or self.generator, show_tip=tip)
         scene.size_index = self.size
         scene.weighted = weighted
         scene.new_maze()
@@ -57,18 +50,15 @@ class Capture:
         return scene
 
     def raced(self, *, weighted: bool = False) -> LabScene:
-        """A scene whose maze is generated, with the race reset at the chosen endpoints."""
+        """A scene whose maze is built, with the racers on the start line."""
         scene = self.scene(weighted=weighted)
-        while scene.phase is Phase.GENERATING:
+        while scene.phase is Phase.BUILD:
             scene.step()
-        rows, cols = scene.maze.rows, scene.maze.cols
-        scene.set_endpoint((rows // 2, cols // 2), goal=False)
-        scene.set_endpoint((0, cols - 1), goal=True)
         scene.playing = False
         return scene
 
     def render(self, scene: LabScene, settle: float = 1.0) -> pygame.Surface:
-        scene.update(settle)  # paused: only lets path reveals / toasts settle
+        scene.update(settle)  # paused: only lets path reveals settle
         scene.toast = ("", 0.0)
         scene.draw(self.app.screen)
         return self.app.screen
@@ -85,71 +75,58 @@ class Capture:
 
     # ------------------------------------------------------------- stills
     def stills(self, out: Path, generator_shot: str) -> None:
-        scene = self.scene()
-        if generator_shot in scene.gen_keys:
-            scene.gen_index = scene.gen_keys.index(generator_shot)
-            scene.new_maze()
-            scene.playing = False
+        scene = self.scene(generator=generator_shot, tip=True)
         gen = scene.gen
         assert gen is not None
-        while scene.phase is Phase.GENERATING and len(gen.visit_order) + gen.walls_added < 0.45 * len(scene.base):
+        while scene.phase is Phase.BUILD and gen.ticks < 0.45 * scene.gen_total:
             scene.step()
+        scene.tip_left = 0.0
+        scene.playing = True  # show the button as it reads during autoplay (no time passes)
         self.save(scene, out / "lab-generation.png", settle=0.0)
 
         total = self.race_ticks()
         scene = self.raced()
-        while scene.race is not None and scene.race.ticks < total * self.race_fraction:
+        scene.begin_race()
+        while scene.race is not None and scene.race.ticks < total * 0.4:
             scene.step()
-        self.save(scene, out / "lab-race.png")
-        while scene.phase is not Phase.FINISHED:
+        scene.playing = True
+        for pane in scene.panes:
+            pane.reveal = 1.0 if pane.run.found else 0.0
+        self.save(scene, out / "lab-race.png", settle=0.0)
+        while scene.phase is not Phase.RESULTS:
             scene.step()
         self.save(scene, out / "lab-results.png")
 
         scene = self.raced(weighted=True)
-        while scene.phase is not Phase.FINISHED:
+        scene.set_solvers(["bfs", "dijkstra", "astar"])
+        scene.begin_race()
+        while scene.phase is not Phase.RESULTS:
             scene.step()
-        scene.show_results = False
         self.save(scene, out / "lab-weighted.png")
 
     # ---------------------------------------------------------------- gif
-    def gif(self, path: Path, *, width: int = 640, gen_seconds: float = 2.0, race_seconds: float = 5.5) -> None:
+    def gif(self, path: Path, *, width: int = 640, speed: int = 2, every: int = 4, hold: float = 3.0) -> None:
+        """Record the autoplaying story from the moment the Lab opens (no input at all)."""
         from PIL import Image
-
-        # Dry run to learn how many ticks each phase takes, so the GIF has a fixed length.
-        dry = self.scene()
-        gen_ticks = 0
-        while dry.phase is Phase.GENERATING:
-            dry.step()
-            gen_ticks += 1
-        race_ticks = self.race_ticks()
 
         scene = self.scene()
         scene.playing = True
-        scene.set_speed(slider_for(gen_ticks / gen_seconds))
+        scene.set_speed(speed)
         frames: list[Image.Image] = []
-        every = 3  # 60 fps simulation -> 20 fps GIF
-        hold = 0
-        race_speed_set = False
-        for i in range(FPS * 20):
-            if scene.phase is not Phase.GENERATING and not race_speed_set:
-                rows, cols = scene.maze.rows, scene.maze.cols
-                scene.set_endpoint((rows // 2, cols // 2), goal=False)
-                scene.set_endpoint((0, cols - 1), goal=True)
-                scene.set_speed(slider_for(race_ticks / race_seconds))
-                race_speed_set = True
+        held = 0
+        for i in range(FPS * 40):
             scene.update(1 / FPS)
-            scene.toast = ("", 0.0)
             if i % every == 0:
                 scene.draw(self.app.screen)
                 small = pygame.transform.smoothscale(self.app.screen, (width, width * 9 // 16))
                 img = Image.frombytes("RGB", small.get_size(), pygame.image.tobytes(small, "RGB"))
-                frames.append(img.quantize(colors=192, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE))
-            if scene.phase is Phase.FINISHED:
-                hold += 1
-                if hold > FPS * 2:
+                frames.append(img.quantize(colors=128, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE))
+            if scene.phase is Phase.RESULTS:
+                held += 1
+                if held > FPS * hold:
                     break
         frames[0].save(
-            path, save_all=True, append_images=frames[1:], duration=1000 // (FPS // every), loop=0, optimize=True
+            path, save_all=True, append_images=frames[1:], duration=1000 * every // FPS, loop=0, optimize=True
         )
         size_mb = path.stat().st_size / 1e6
         print(f"wrote {path} ({len(frames)} frames, {size_mb:.1f} MB)")
@@ -159,9 +136,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=ROOT / "docs" / "screenshots")
     parser.add_argument("--seed", type=int, default=19)
-    parser.add_argument("--generator", default="backtracker", help="generator used for the race shots")
+    parser.add_argument("--generator", default="prim", help="generator used for the race shots")
     parser.add_argument("--generation-shot", default="prim", help="generator shown mid-way in lab-generation.png")
-    parser.add_argument("--size", type=int, default=1, help="0 small, 1 medium, 2 large")
+    parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="0 small, 1 medium, 2 large")
     parser.add_argument("--no-gif", action="store_true")
     args = parser.parse_args()
 

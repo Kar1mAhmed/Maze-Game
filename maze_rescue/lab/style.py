@@ -26,14 +26,19 @@ FLOOR = (40, 42, 64)
 ROCK = (17, 18, 31)
 WALL = (214, 220, 236)
 WALL_DIM = (44, 46, 70)
-GEN_FRONTIER = (122, 92, 24)
+GEN_FRONTIER = (196, 148, 28)
 GEN_EARLY = (70, 56, 128)
 FRONTIER = theme.FRONTIER
 CURRENT = theme.CURRENT
 START = (46, 213, 115)
 GOAL = (255, 71, 87)
 MUD = (122, 88, 46)
+MUD_STRIPE = (150, 104, 50)
 OUTLINE = (12, 12, 20)
+NEXT_DOT = (236, 238, 248)
+ROUTE = (255, 255, 255)
+GOLD = theme.GOLD
+SILVER = (200, 206, 220)
 
 RANK_COLORS = {1: (255, 196, 0), 2: (200, 206, 220), 3: (214, 137, 66)}
 
@@ -89,6 +94,13 @@ def shade(color: Color, factor: float) -> Color:
     return (int(color[0] * factor), int(color[1] * factor), int(color[2] * factor))
 
 
+def explored_ramp(color: Color, n: int) -> list[Color]:
+    """Shades of a solver's colour for explored cells: dark (explored early) to bright (late)."""
+    dark = lerp(FLOOR, color, 0.4)
+    bright = lerp(FLOOR, color, 1.0)
+    return [lerp(dark, bright, i / (n - 1)) for i in range(n)]
+
+
 def terrain_floor(cost: int) -> Color:
     return lerp(FLOOR, MUD, (cost - 1) / 8)
 
@@ -127,7 +139,20 @@ def blit_text(surface: pygame.Surface, content: str, size: int, color: Color = T
     return rect
 
 
-def wrap(content: str, size: int, width: int) -> list[str]:
+@lru_cache(maxsize=256)
+def fit(content: str, size: int, width: int) -> str:
+    """``content``, shortened with "..." if needed so it is at most ``width`` pixels wide."""
+    font = assets.font(size)
+    if font.size(content)[0] <= width:
+        return content
+    while content and font.size(content + "...")[0] > width:
+        content = content[:-1]
+    return content.rstrip() + "..."
+
+
+@lru_cache(maxsize=256)
+def wrap(content: str, size: int, width: int) -> tuple[str, ...]:
+    """Word-wrap ``content`` to ``width`` pixels (cached: captions are re-laid out every frame)."""
     font = assets.font(size)
     lines: list[str] = []
     line = ""
@@ -140,8 +165,10 @@ def wrap(content: str, size: int, width: int) -> list[str]:
             line = candidate
     if line:
         lines.append(line)
-    return lines
+    return tuple(lines)
 
 
 def clear_caches() -> None:
     text.cache_clear()
+    wrap.cache_clear()
+    fit.cache_clear()
