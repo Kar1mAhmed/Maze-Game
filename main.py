@@ -27,7 +27,7 @@ start_menu_buttons_posY = [y_start, y_start + 150, y_start + 300]
 
 SCREEN = pygame.display.set_mode((screenXsize, screenYsize))
 BG = pygame.image.load("assets/Images/Background3.png")
-pygame.display.set_caption("Fire Fighter")
+pygame.display.set_caption("Maze Rescue")
 
 
 mixer.music.load('assets/Sounds/StrangerThings.wav')
@@ -45,7 +45,7 @@ def main_menu():
 
         MENU_MOUSE_POS = pygame.mouse.get_pos()
 
-        MENU_TEXT = get_font(110).render("Fire Fighter", True, "White")
+        MENU_TEXT = get_font(110).render("Maze Rescue", True, "White")
 
         MENU_RECT = MENU_TEXT.get_rect(center=(buttons_posX, 80))
 

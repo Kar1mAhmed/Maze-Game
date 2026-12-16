@@ -10,7 +10,7 @@ class Bomb(pygame.sprite.Sprite):
         self.hit_box = self.rect.inflate(0, 0) # change the size of rect
         
         
-        self.end_beb = pygame.mixer.Sound('assets/Sounds/last_beb.wav')
+        self.end_beb = pygame.mixer.Sound('assets/Sounds/Last_beb.wav')
         self.end_beb.set_volume(0.02)
         
         

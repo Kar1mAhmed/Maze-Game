@@ -17,7 +17,7 @@ class Game:
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
         self.display = pygame.display.get_surface()
 
-        pygame.display.set_caption("Fire Fighter")
+        pygame.display.set_caption("Maze Rescue")
         self.clock = pygame.time.Clock()
         
         self.game_sound = pygame.mixer.Sound("assets/Sounds/background.wav")
