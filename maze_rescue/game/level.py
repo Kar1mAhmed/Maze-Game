@@ -173,7 +173,12 @@ class Level:
             self.overlay.update(dt)
         self.player.update(dt, keys, self)
         hitbox = self.player.hitbox
-        for cell in list(self.kids):
+        # Kids sit at cell centres and the hitbox is smaller than a tile, so only the 3x3 cells
+        # around the hero can touch it: no need to test every kid every frame.
+        row, col = self.cell_at(hitbox.center)
+        for cell in [(r, c) for r in (row - 1, row, row + 1) for c in (col - 1, col, col + 1)]:
+            if cell not in self.kids:
+                continue
             kid_rect = pygame.Rect(0, 0, KID_SIZE, KID_SIZE)
             kid_rect.center = self.cell_center(cell)
             if hitbox.colliderect(kid_rect):

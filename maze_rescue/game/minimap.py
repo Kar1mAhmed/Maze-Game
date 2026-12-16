@@ -24,6 +24,8 @@ class Minimap:
         maze = level.maze
         self.scale = max(2, min(MAX_SIZE // maze.cols, MAX_SIZE // maze.rows))
         self.surface = self._render()
+        self._path_key: tuple | None = None
+        self._path_pts: list[tuple[int, int]] = []
 
     def _render(self) -> pygame.Surface:
         s = self.scale
@@ -46,6 +48,13 @@ class Minimap:
 
         return (round((pos[0] - MARGIN) * self.scale / TILE), round((pos[1] - MARGIN) * self.scale / TILE))
 
+    def _path_points(self, path: tuple) -> list[tuple[int, int]]:
+        """Minimap positions of a power's route, mapped once per route instead of every frame."""
+        if self._path_key is not path:
+            self._path_key = path
+            self._path_pts = [self.to_map(self.level.cell_center(c)) for c in path]
+        return self._path_pts
+
     def rect(self, topright: tuple[int, int]) -> pygame.Rect:
         w, h = self.surface.get_size()
         r = pygame.Rect(0, 0, w + 2 * PAD, h + 2 * PAD + 18)
@@ -63,7 +72,7 @@ class Minimap:
         power = level.overlay
         if power is not None and len(power.path) > 1 and power.path_progress > 0:
             n = max(2, round(len(power.path) * power.path_progress))
-            pts = [self.to_map(level.cell_center(c)) for c in power.path[:n]]
+            pts = self._path_points(power.path)[:n]
             pygame.draw.lines(surface, power.color, False, [(x + ox, y + oy) for x, y in pts], 2)
 
         # Camera viewport.
