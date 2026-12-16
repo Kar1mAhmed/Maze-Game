@@ -17,6 +17,8 @@ from maze_rescue.ui.widgets import Button, ButtonList
 
 HUD_HEIGHT = hud.HUD_HEIGHT
 WARNING_SECONDS = 7
+PAUSE_CARD = (760, 420)
+PAUSE_BUTTON_W = 280
 
 # Letter aliases kept from the original game.
 ALIAS_KEYS = {pygame.K_q: "bfs", pygame.K_e: "dfs"}
@@ -41,28 +43,28 @@ class PlayScene(Scene):
         self.clock = 0.0
         self.warning = assets.sound("Last_beb.ogg", 0.15)
         self.warned = False
-        self.view = pygame.Rect(0, HUD_HEIGHT, WINDOW_SIZE[0], WINDOW_SIZE[1] - HUD_HEIGHT)
+        self.view = hud.view_rect(WINDOW_SIZE)
         self.slots = power_slots()
+        self.names = {key: short_name(key) for key in self.slots.values()}
         self.keymap = power_keymap()
         self.minimap = Minimap(self.level)
         self.show_minimap = True
         self.paused = False
+        self._frozen: pygame.Surface | None = None
+        """The dimmed game frame + pause card, rendered once per pause."""
 
-        cx, cy = WINDOW_SIZE[0] // 2, WINDOW_SIZE[1] // 2
         from maze_rescue.scenes.menu import MenuScene
 
+        self.pause_card = pygame.Rect(0, 0, *PAUSE_CARD)
+        self.pause_card.center = (WINDOW_SIZE[0] // 2, WINDOW_SIZE[1] // 2)
+        bx = self.pause_card.left + 40 + PAUSE_BUTTON_W // 2
+        by = self.pause_card.top + 214
+        kw = {"size": theme.FONT_BODY + 2, "width": PAUSE_BUTTON_W}
         self.pause_menu = ButtonList(
             [
-                Button("Resume", (cx, cy - 10), lambda _: self.resume(), size=30, width=300, hover=theme.SUCCESS),
-                Button("Restart", (cx, cy + 66), lambda _: self.restart(), size=30, width=300, hover=theme.ACCENT),
-                Button(
-                    "Main menu",
-                    (cx, cy + 142),
-                    lambda _: app.switch(MenuScene(app)),
-                    size=30,
-                    width=300,
-                    hover=theme.DANGER,
-                ),
+                Button("Resume", (bx, by), lambda _: self.resume(), hover=theme.PRIMARY, primary=True, **kw),
+                Button("Restart", (bx, by + 70), lambda _: self.restart(), hover=theme.ACCENT_2, **kw),
+                Button("Main menu", (bx, by + 140), lambda _: app.switch(MenuScene(app)), hover=theme.DANGER, **kw),
             ],
             focus=0,
         )
@@ -140,7 +142,20 @@ class PlayScene(Scene):
 
     # ------------------------------------------------------------------ drawing
     def draw(self, surface: pygame.Surface) -> None:
-        surface.fill(theme.BG)
+        if self.paused:
+            if self._frozen is None:  # the game is frozen: render it (and the card) once
+                self._draw_game(surface)
+                self._draw_pause_card(surface)
+                self._frozen = surface.copy()
+            surface.blit(self._frozen, (0, 0))
+            self.pause_menu.draw(surface)
+            return
+        self._frozen = None
+        self._draw_game(surface)
+
+    def _draw_game(self, surface: pygame.Surface) -> None:
+        if self.level.width < self.view.w or self.level.height < self.view.h:
+            surface.fill(theme.BG, self.view)  # small maze: it is centred, clear around it
         self.level.draw(surface, self.view)
         power = self.level.overlay
         hud.draw_top_bar(
@@ -153,32 +168,34 @@ class PlayScene(Scene):
             power=(power.name, power.stats(with_name=False), power.color) if power is not None else None,
             clock=self.clock,
         )
-        margin = theme.SPACE_M
+        hud.draw_bottom_bar(surface, self.slots, self.names, self.level.overlay_key, minimap=self.show_minimap)
         if self.show_minimap:
-            self.minimap.draw(surface, (WINDOW_SIZE[0] - margin, HUD_HEIGHT + margin), self.view)
-        names = {key: short_name(key) for key in self.slots.values()}
-        hud.draw_legend(
-            surface, self.slots, names, self.level.overlay_key, (WINDOW_SIZE[0] - margin, WINDOW_SIZE[1] - margin)
-        )
-        if self.paused:
-            self._draw_pause(surface)
+            margin = theme.SPACE_M
+            self.minimap.draw(surface, (self.view.right - margin, self.view.top + margin), self.view)
 
-    def _draw_pause(self, surface: pygame.Surface) -> None:
-        theme.dim(surface, 170)
-        cx, cy = WINDOW_SIZE[0] // 2, WINDOW_SIZE[1] // 2
-        card = pygame.Rect(0, 0, 400, 380)
-        card.center = (cx, cy + 10)
-        theme.draw_panel(surface, card, alpha=240)
-        theme.draw_text(surface, "Paused", theme.FONT_H1, theme.TEXT, shadow=True, center=(cx, card.top + 58))
-        theme.draw_text(
-            surface,
-            f"{self.time_left:.1f}s left  ·  {self.level.rescued}/{self.level.total_kids} rescued",
-            theme.FONT_SMALL,
-            theme.MUTED,
-            center=(cx, card.top + 104),
-        )
-        self.pause_menu.draw(surface)
-        hint_y = card.bottom + theme.SPACE_L
-        r = theme.draw_keycap(surface, "P", midright=(cx - 64, hint_y))
-        r = theme.draw_keycap(surface, "ESC", midleft=(r.right + 6, hint_y))
-        theme.draw_text(surface, "to resume", theme.FONT_SMALL, theme.MUTED, midleft=(r.right + 8, hint_y))
+    def _draw_pause_card(self, surface: pygame.Surface) -> None:
+        theme.dim(surface, 185)
+        card = self.pause_card
+        theme.draw_panel(surface, card, alpha=245)
+        left = card.left + 40
+        theme.draw_label(surface, "GAME PAUSED", theme.ACCENT, topleft=(left, card.top + 34))
+        theme.draw_text(surface, "Paused", theme.FONT_H1, theme.TEXT, shadow=True, topleft=(left - 3, card.top + 50))
+        stats = f"{self.time_left:.1f}s left  ·  {self.level.rescued}/{self.level.total_kids} rescued"
+        theme.draw_text(surface, stats, theme.FONT_SMALL, theme.MUTED, topleft=(left, card.top + 136))
+
+        # Right column: the full controls reference (the in-game bar only shows the short version).
+        split = left + PAUSE_BUTTON_W + 40
+        pygame.draw.line(surface, theme.PANEL_BORDER, (split, card.top + 32), (split, card.bottom - 32))
+        x = split + 40
+        y = card.top + 32
+        theme.draw_label(surface, "CONTROLS", theme.SUBTLE, topleft=(x, y))
+        y += 34
+        rows: list[tuple[str, str, theme.Color | None]] = [("Arrows / WASD", "Move", None)]
+        rows += [(str(n), f"{self.names[k]} path", theme.solver_color(k)) for n, k in self.slots.items()]
+        rows += [("M", "Toggle minimap", None), ("P / ESC", "Pause / resume", None)]
+        key_col = x + 128  # keycaps right-aligned here, labels in one column after them
+        for keys, label, color in rows:
+            theme.draw_keycap(surface, keys, midright=(key_col, y + 11))
+            text = theme.mix(color, theme.TEXT, 0.25) if color else theme.mix(theme.MUTED, theme.TEXT, 0.5)
+            theme.draw_text(surface, label, theme.FONT_SMALL, text, midleft=(key_col + 14, y + 11))
+            y += 28

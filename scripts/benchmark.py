@@ -3,7 +3,7 @@
 Runs each scene without a window or sound (``SDL_VIDEODRIVER=dummy``,
 ``SDL_AUDIODRIVER=dummy``) and times ``update`` + ``draw`` per frame:
 
-* **menu**, **options**, **results**: the menu-style screens;
+* **menu**, **options**, **pause**, **results**: the menu-style screens;
 * **play-N**: an N x N maze while the hero zig-zags around and a solver power
   is re-triggered every ~1.3 s, so its exploration animation is always running.
 
@@ -97,6 +97,15 @@ def _options(app: App) -> tuple[Scene, Callable[[int], None]]:
     return scene, step
 
 
+def _pause(app: App) -> tuple[Scene, Callable[[int], None]]:
+    from maze_rescue.scenes.play import PlayScene
+
+    app.settings = Settings(rows=20, cols=20, kids=4, music=False)
+    scene = PlayScene(app, seed=42)
+    scene.pause()
+    return scene, lambda i: None
+
+
 def _results(app: App) -> tuple[Scene, Callable[[int], None]]:
     from maze_rescue.scenes.results import ResultsScene
 
@@ -129,6 +138,7 @@ SCENES: dict[str, Callable[[App], tuple[Scene, Callable[[int], None]]]] = {
     "options": _options,
     "play-20": _play(20),
     "play-60": _play(60),
+    "pause": _pause,
     "results": _results,
 }
 

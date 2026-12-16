@@ -29,7 +29,9 @@ class Button:
 
     ``on_click`` receives the mouse button number (1 = left, 3 = right; keyboard
     activation passes 1). ``size`` is the font size, ``hover`` the accent colour
-    the button glows with when hovered or focused.
+    the button glows with when hovered or focused. A ``primary`` button is
+    filled with its ``hover`` colour even at rest: use it for the one main
+    action of a screen.
     """
 
     def __init__(
@@ -44,6 +46,7 @@ class Button:
         image: pygame.Surface | None = None,
         width: int | None = None,
         icon: Callable[[pygame.Surface, pygame.Rect, tuple[int, int, int]], None] | None = None,
+        primary: bool = False,
     ) -> None:
         self.text = text
         self.center = center
@@ -54,6 +57,7 @@ class Button:
         self.image = image
         self.width = width
         self.icon = icon
+        self.primary = primary
         self.hovered = False
         self.focused = False
         self._glow = 0.0  # 0..1 animated hover/focus amount
@@ -104,7 +108,10 @@ class Button:
             rect = rect.inflate(-6, -4).move(0, 2)
         radius = min(theme.RADIUS, rect.h // 2)
         shadow = rect.move(0, 4)
-        pygame.draw.rect(surface, (8, 9, 18), shadow, border_radius=radius)
+        pygame.draw.rect(surface, theme.INK, shadow, border_radius=radius)
+        if self.primary:
+            self._draw_primary(surface, rect, radius, g)
+            return
         fill = theme.mix(theme.PANEL_LIGHT, theme.mix(theme.PANEL_LIGHT, self.hover, 0.45), g)
         if self._press > 0:
             fill = theme.mix(fill, self.hover, 0.4)
@@ -120,6 +127,25 @@ class Button:
         if self.icon is not None:
             self.icon(surface, rect, text_color)
         theme.draw_text(surface, self.text, self.size, text_color, center=rect.center)
+
+    def _draw_primary(self, surface: pygame.Surface, rect: pygame.Rect, radius: int, g: float) -> None:
+        fill = theme.mix(theme.mix(self.hover, theme.INK, 0.22), theme.mix(self.hover, (255, 255, 255), 0.08), g)
+        if self._press > 0:
+            fill = theme.mix(fill, (255, 255, 255), 0.2)
+        pygame.draw.rect(surface, fill, rect, border_radius=radius)
+        # Lighter top half gives the button a little volume.
+        top = pygame.Rect(rect.left + 3, rect.top + 3, rect.w - 6, rect.h // 2 - 3)
+        pygame.draw.rect(surface, theme.mix(fill, (255, 255, 255), 0.1), top, border_radius=max(2, radius - 3))
+        border = theme.mix(theme.mix(self.hover, (255, 255, 255), 0.15), (255, 255, 255), 0.55 * g)
+        pygame.draw.rect(surface, border, rect, width=2, border_radius=radius)
+        if self.icon is not None:
+            self.icon(surface, rect, self.color)
+        theme.draw_text(surface, self.text, self.size, self.color, shadow=True, center=rect.center)
+
+
+def play_icon(surface: pygame.Surface, rect: pygame.Rect, color: tuple[int, int, int]) -> None:
+    """Button icon: a "play" triangle near the left edge."""
+    theme.draw_arrow(surface, (rect.left + 34, rect.centery), 1, 20, color)
 
 
 class ButtonList:
