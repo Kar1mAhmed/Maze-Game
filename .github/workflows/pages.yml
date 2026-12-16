@@ -32,18 +32,25 @@ jobs:
           pytest
       - run: pip install pygbag==0.9.3
       # Build from a folder that holds only the game, so docs/tests/.git aren't shipped.
+      # web/template.tmpl is the branded loading page (based on pygbag 0.9.3's default.tmpl).
       - name: Build with pygbag
         run: |
           mkdir -p web/maze-rescue
           cp -r main.py maze_rescue web/maze-rescue/
           find web -name __pycache__ -prune -exec rm -rf {} +
-          python -m pygbag --build --title "Maze Rescue" web/maze-rescue
-      # The browser plays music/effects itself (maze_rescue/audio.py) and can't read files inside
-      # pygbag's bundle by URL, so serve the OGGs next to index.html as sounds/<name>.
-      - name: Publish sounds for the browser audio backend
+          # The web build streams sounds from sounds/ (below), so don't also pack them into the bundle.
+          rm -rf web/maze-rescue/maze_rescue/assets/Sounds
+          python -m pygbag --build --title "Maze Rescue" --template web/template.tmpl --icon web/favicon.png web/maze-rescue
+      # Files the page itself loads, served next to index.html. The browser plays music/effects
+      # itself (maze_rescue/audio.py) and can't read files inside pygbag's bundle by URL.
+      - name: Add sounds, font and small favicon
         run: |
-          mkdir -p web/maze-rescue/build/web/sounds
-          cp maze_rescue/assets/Sounds/*.ogg web/maze-rescue/build/web/sounds/
+          out=web/maze-rescue/build/web
+          mkdir -p $out/sounds $out/fonts
+          cp maze_rescue/assets/Sounds/*.ogg $out/sounds/
+          cp maze_rescue/assets/Font/Righteous-Regular.ttf $out/fonts/
+          cp web/favicon-32.png $out/
+          grep -q 'id="mr-splash"' $out/index.html  # fail loudly if pygbag ignored the template
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/maze-rescue/build/web
