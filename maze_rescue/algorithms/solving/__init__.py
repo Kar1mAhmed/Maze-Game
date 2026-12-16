@@ -7,4 +7,5 @@ from maze_rescue.algorithms.solving import (  # noqa: F401
     dfs,
     dijkstra,
     greedy,
+    wall_follower,
 )
