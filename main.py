@@ -1,85 +1,13 @@
-import pygame
-import sys
-from pygame import mixer
+"""Launcher kept at the repo root so ``python main.py`` and pygbag (web build) both work."""
 
-from MenuScreens import OptionsFile
+import asyncio
 
-from Helpers.button import Button
-from Helpers.Debug import debug
-
-from Game.game_play import Game
-
-from settings import *
-
-pygame.init()
-
-##### Global Variables #####
-game = Game()
-
-screenXsize =  SCREEN_WIDTH
-screenYsize = SCREEN_HEIGHT
-
-fontSize = 50
-
-buttons_posX = screenXsize / 2
-y_start = screenYsize / 2 - 100 
-start_menu_buttons_posY = [y_start, y_start + 150, y_start + 300]
-
-SCREEN = pygame.display.set_mode((screenXsize, screenYsize))
-BG = pygame.image.load("assets/Images/Background3.png")
-pygame.display.set_caption("Maze Rescue")
+from maze_rescue.app import App
 
 
-mixer.music.load('assets/Sounds/StrangerThings.wav')
-mixer.music.set_volume(0.2)
-mixer.music.play(-1)
+async def main() -> None:
+    await App().run()
 
 
-def get_font(size):  # Returns font sized
-    return pygame.font.Font("assets/Font/Righteous-Regular.ttf", size)
-
-
-def main_menu():
-    while True:
-        SCREEN.blit(BG, (0, 0))
-
-        MENU_MOUSE_POS = pygame.mouse.get_pos()
-
-        MENU_TEXT = get_font(110).render("Maze Rescue", True, "White")
-
-        MENU_RECT = MENU_TEXT.get_rect(center=(buttons_posX, 80))
-
-        PLAY_BUTTON = Button(image=pygame.image.load("assets/Images/PlayRect.png"),
-                            pos=(buttons_posX, start_menu_buttons_posY[0]),
-                            text_input="PLAY", font=get_font(55), base_color="White", hovering_color="#3a86ff")
-        OPTIONS_BUTTON = Button(image=pygame.image.load("assets/Images/OptionsRect.png"),
-                                pos=(buttons_posX, start_menu_buttons_posY[1]),
-                                text_input="OPTIONS", font=get_font(55), base_color="White", hovering_color="#8338ec")
-        QUIT_BUTTON = Button(image=pygame.image.load("assets/Images/QuitRect.png"),
-                            pos=(buttons_posX, start_menu_buttons_posY[2]),
-                            text_input="QUIT", font=get_font(55), base_color="White", hovering_color="#ff006e")
-
-        SCREEN.blit(MENU_TEXT, MENU_RECT)
-
-        for button in [PLAY_BUTTON, OPTIONS_BUTTON, QUIT_BUTTON]:
-            button.changeColor(MENU_MOUSE_POS)
-            button.update(SCREEN)
-
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-            if event.type == pygame.MOUSEBUTTONDOWN:
-                if PLAY_BUTTON.checkForInput(MENU_MOUSE_POS):
-                    mixer.music.set_volume(0)
-                    game.run()
-                if OPTIONS_BUTTON.checkForInput(MENU_MOUSE_POS):
-                    OptionsFile.options(screenXsize, screenYsize)
-                if QUIT_BUTTON.checkForInput(MENU_MOUSE_POS):
-                    pygame.quit()
-                    sys.exit()
-        pygame.display.update()
-
-
-if __name__ == '__main__':
-    main_menu()
+if __name__ == "__main__":
+    asyncio.run(main())
