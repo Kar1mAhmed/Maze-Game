@@ -1,12 +1,19 @@
-"""The Algorithm Lab scene: animated generation, solver races and weighted terrain.
+"""The Algorithm Lab scene: a guided, self-narrating story in three steps.
 
-Flow: a generator builds the maze step by step (one pane), then 1-4 solvers
-race on the same maze in split panes, advancing in lockstep (one expansion
-each per tick). When every solver is done a results table is shown.
+1. **Build a maze** - a generator carves the maze cell by cell (one big pane).
+2. **Race the algorithms** - 1-4 solvers race from START to GOAL on identical
+   copies of the maze, one explored cell each per tick.
+3. **Compare results** - two honest awards (shortest/cheapest route and fewest
+   cells explored) plus a generated summary sentence.
 
-Work per frame is bounded: steps are processed in batches until either the
-speed setting's quota or a ~8 ms budget is used up, then the async main loop
-gets control back. Views repaint only the cells that changed.
+On entry everything autoplays at a watchable pace, with a caption bar that
+explains what is on screen. The panel on the right groups the controls (Maze,
+Racers, Playback); keyboard shortcuts live in a "?" overlay.
+
+Work per frame is bounded: ticks run in batches until the speed's quota or a
+small time budget is used, then the async main loop gets control back (the
+same code runs in WebAssembly, 3-5x slower). Maze views repaint only the cells
+that changed; the control panel is cached and redrawn only when it changes.
 """
 
 from __future__ import annotations
@@ -14,47 +21,60 @@ from __future__ import annotations
 import math
 import random
 import time
-from enum import Enum, auto
-from functools import cache
 
 import pygame
 
 from maze_rescue.algorithms import GENERATORS, SOLVERS
 from maze_rescue.app import App, Scene
+from maze_rescue.config import IS_WEB
 from maze_rescue.core.maze import Cell, Maze
-from maze_rescue.lab import style
-from maze_rescue.lab.controls import LogSlider, PushButton, Selector, Toggle, Widget, speed_from_slider
+from maze_rescue.lab import story, style
+from maze_rescue.lab.controls import PushButton, Segmented, Selector, SolverCard, Toggle, Widget
 from maze_rescue.lab.renderer import GenerationPainter, MazeView, SolvePainter, cell_size_for
 from maze_rescue.lab.runner import AlgorithmRun, GenerationRun, Race, make_terrain
+from maze_rescue.lab.story import Phase, Summary
 
-SIZES: list[tuple[str, int, int]] = [("Small", 15, 20), ("Medium", 25, 35), ("Large", 40, 55)]
-DEFAULT_RACE = ("bfs", "dfs", "astar", "dijkstra")
+SIZES: list[tuple[str, int, int]] = [("Small", 13, 13), ("Medium", 21, 21), ("Large", 31, 31)]
+DEFAULT_SIZE = 1
+DEFAULT_RACE = ("bfs", "dfs", "astar")
+DEFAULT_GENERATOR = "prim"
 MAX_PANES = 4
 BRAID = 0.6
-FRAME_BUDGET = 0.008
+SPEEDS: list[tuple[str, float]] = [("Slow", 0.4), ("Normal", 1.0), ("Fast", 3.0), ("Max", 10.0)]
+DEFAULT_SPEED = 1
+GEN_SECONDS = 7.0
+"""How long building the maze takes at Normal speed, whatever the generator or size."""
+RACE_SECONDS = 9.0
+"""Roughly how long a race over the whole maze takes at Normal speed."""
+COUNTDOWN = 3.0
+"""Seconds on the start line before an autoplaying race begins."""
+TIP_SECONDS = 12.0
+FRAME_BUDGET = 0.005 if IS_WEB else 0.0025
 """Seconds of algorithm work per frame before yielding back to the main loop."""
-BATCH = 8
-"""Ticks between repaints when running many ticks per frame."""
-PATH_REVEAL_SECONDS = 0.6
+BATCH = {Phase.BUILD: 4, Phase.RACE: 8}
+"""Ticks between repaints (and time checks) when running many ticks per frame."""
+PATH_REVEAL_SECONDS = 0.8
 
 SCREEN_W, SCREEN_H = 1280, 720
-PANEL_X = 960
-MAZE_AREA = pygame.Rect(12, 58, PANEL_X - 24, SCREEN_H - 58 - 10)
-HEADER_H = 26
-STATS_H = 22
-GAP = 12
+PANEL_X = 964
+PANEL = pygame.Rect(PANEL_X, 0, SCREEN_W - PANEL_X, SCREEN_H)
+CAPTION = pygame.Rect(12, 60, PANEL_X - 24, 54)
+STAGE = pygame.Rect(12, 124, PANEL_X - 24, 556)
+"""Where the single maze pane goes while building."""
+RACE_STAGE = pygame.Rect(12, 124, PANEL_X - 24, 356)
+"""Where the racers' panes go (the scoreboard sits below them)."""
+BOARD = pygame.Rect(12, 512, PANEL_X - 24, 200)
+HEADER_H = 28
+STATS_H = 24
+GAP = 14
 
-
-class Phase(Enum):
-    GENERATING = auto()
-    RACING = auto()
-    FINISHED = auto()
+_session = {"tip_seen": False}
+"""First-visit state for this run of the game (the intro card shows once per session)."""
 
 
 def default_race(available: list[str]) -> list[str]:
     picked = [k for k in DEFAULT_RACE if k in available]
-    picked += [k for k in available if k not in picked]
-    return picked[:MAX_PANES]
+    return picked or available[:3]
 
 
 def pane_layout(n: int, area: pygame.Rect, rows: int, cols: int, chrome: int) -> list[pygame.Rect]:
@@ -78,13 +98,6 @@ def pane_layout(n: int, area: pygame.Rect, rows: int, cols: int, chrome: int) ->
     return best[2]
 
 
-@cache
-def _shade() -> pygame.Surface:
-    shade = pygame.Surface(MAZE_AREA.size, pygame.SRCALPHA)
-    shade.fill((8, 8, 16, 150))
-    return shade
-
-
 class Pane:
     """One maze view plus its header/stats chrome."""
 
@@ -97,31 +110,52 @@ class Pane:
         self.reveal = 0.0
 
 
+def count_ticks(generator: str, rows: int, cols: int, seed: int) -> int:
+    """Ticks a generator needs for this maze (a quick dry run), so every build takes the same time."""
+    maze = Maze(rows, cols)
+    run = GenerationRun(GENERATORS[generator].func(maze, random.Random(seed)), maze)
+    n = 0
+    while not run.done:
+        run.tick()
+        n += 1
+    return max(1, n)
+
+
 class LabScene(Scene):
-    def __init__(self, app: App, *, seed: int | None = None) -> None:
+    def __init__(
+        self, app: App, *, seed: int | None = None, generator: str | None = None, show_tip: bool | None = None
+    ) -> None:
         super().__init__(app)
         style.clear_caches()
         self.seeds = random.Random(seed)
         self.gen_keys = list(GENERATORS)
-        preferred = getattr(app.settings, "generator", None)
-        self.gen_index = self.gen_keys.index(preferred) if preferred in self.gen_keys else 0
+        wanted = generator or DEFAULT_GENERATOR
+        self.gen_index = self.gen_keys.index(wanted) if wanted in self.gen_keys else 0
         self.solver_keys = list(SOLVERS)
         self.selected: list[str] = default_race(self.solver_keys)
-        self.focus = self.selected[0] if self.selected else ""
         self.colors = style.solver_colors(self.solver_keys)
-        self.size_index = 1
+        self.size_index = DEFAULT_SIZE
         self.loops = True
         self.weighted = False
-        self.slider = 0.7
+        self.speed_index = DEFAULT_SPEED
         self.playing = True
         self.skipping = False
-        self.show_results = True
+        self.help_open = False
+        self.tip_left = 0.0
+        if show_tip if show_tip is not None else not _session["tip_seen"]:
+            self.tip_left = TIP_SECONDS
+            _session["tip_seen"] = True
         self.acc = 0.0
         self.toast = ("", 0.0)
         self.frame_ms = 0.0
+        self.countdown = COUNTDOWN
+        self.race_elapsed = 0.0
+        self.finish_order: list[str] = []
+        self.summary: Summary | None = None
 
-        self.phase = Phase.GENERATING
+        self.phase = Phase.BUILD
         self.maze_seed = 0
+        self.gen_total = 1
         self.base: Maze = Maze(1, 1)
         self.maze: Maze = self.base
         self.gen: GenerationRun | None = None
@@ -130,6 +164,8 @@ class LabScene(Scene):
         self.start: Cell = (0, 0)
         self.goal: Cell = (0, 0)
 
+        self._panel_surf = pygame.Surface((SCREEN_W, SCREEN_H))
+        self._panel_key: tuple[object, ...] | None = None
         self._build_panel()
         self.new_maze()
 
@@ -144,10 +180,18 @@ class LabScene(Scene):
 
     @property
     def speed(self) -> float:
-        return speed_from_slider(self.slider)
+        """Ticks per second for the current phase and speed setting."""
+        mult = SPEEDS[self.speed_index][1]
+        if self.phase is Phase.BUILD:
+            return self.gen_total / GEN_SECONDS * mult
+        return max(8.0, len(self.maze) * 0.9 / RACE_SECONDS) * mult
+
+    @property
+    def tip_visible(self) -> bool:
+        return self.tip_left > 0
 
     def notify(self, message: str) -> None:
-        self.toast = (message, 1.6)
+        self.toast = (message, 1.8)
 
     def new_maze(self) -> None:
         self.maze_seed = self.seeds.randrange(2**31)
@@ -157,14 +201,17 @@ class LabScene(Scene):
 
     def start_generation(self) -> None:
         _, rows, cols = self.size
+        self.gen_total = count_ticks(self.generator_key, rows, cols, self.maze_seed)
         self.base = Maze(rows, cols)
+        self.maze = self.base
         rng = random.Random(self.maze_seed)
         self.gen = GenerationRun(GENERATORS[self.generator_key].func(self.base, rng), self.base)
         self.race = None
-        self.phase = Phase.GENERATING
+        self.summary = None
+        self.phase = Phase.BUILD
         self.acc = 0.0
         self.skipping = False
-        rect = pane_layout(1, MAZE_AREA, rows, cols, HEADER_H + STATS_H)[0]
+        rect = pane_layout(1, STAGE, rows, cols, HEADER_H + STATS_H)[0]
         view = MazeView(self.base, self._maze_rect(rect), GenerationPainter(self.gen, self.base))
         self.panes = [Pane(self.generator_key, rect, view, self.gen, style.ACCENT)]
 
@@ -177,6 +224,7 @@ class LabScene(Scene):
         self.maze = maze
 
     def start_race(self) -> None:
+        """Put the racers on the start line (phase READY) on a fresh copy of the built maze."""
         if self.gen is None or not self.gen.done:
             return
         self._derive_maze()
@@ -184,24 +232,45 @@ class LabScene(Scene):
         keys = [k for k in self.selected if k in SOLVERS] or self.solver_keys[:1]
         runs = [(k, AlgorithmRun(SOLVERS[k].func(self.maze, self.start, goals), self.maze)) for k in keys]
         self.race = Race(runs)
-        self.phase = Phase.RACING
+        self.phase = Phase.READY
+        self.countdown = COUNTDOWN
+        self.race_elapsed = 0.0
+        self.finish_order = []
+        self.summary = None
         self.acc = 0.0
         self.skipping = False
-        self.show_results = True
-        rects = pane_layout(len(runs), MAZE_AREA, self.maze.rows, self.maze.cols, HEADER_H + STATS_H)
+        self._layout_race(RACE_STAGE)
+
+    def _layout_race(self, stage: pygame.Rect) -> None:
+        assert self.race is not None
+        entries = self.race.entries
+        rects = pane_layout(len(entries), stage, self.maze.rows, self.maze.cols, HEADER_H + STATS_H)
         self.panes = []
         walls = None
-        for (key, run), rect in zip(runs, rects, strict=True):
-            painter = SolvePainter(run, self.maze, weighted=self.weighted)
-            view = MazeView(self.maze, self._maze_rect(rect), painter, static_walls=True, walls=walls)
+        for entry, rect in zip(entries, rects, strict=True):
+            color = self.colors.get(entry.key, style.ACCENT)
+            painter = SolvePainter(entry.run, self.maze, weighted=self.weighted, color=color)
+            view = MazeView(
+                self.maze, self._maze_rect(rect), painter, static_walls=True, walls=walls, terrain=self.weighted
+            )
             walls = view.walls
-            self.panes.append(Pane(key, rect, view, run, self.colors.get(key, style.ACCENT)))
+            self.panes.append(Pane(entry.key, rect, view, entry.run, color))
 
-    def reset(self) -> None:
-        if self.phase is Phase.GENERATING:
-            self.start_generation()
-        else:
-            self.start_race()
+    def begin_race(self) -> None:
+        if self.phase is Phase.READY:
+            self.phase = Phase.RACE
+            self.acc = 0.0
+
+    def finish_race(self) -> None:
+        assert self.race is not None
+        self.phase = Phase.RESULTS
+        self.skipping = False
+        self.summary = story.summarize(self.race.results(), weighted=self.weighted)
+
+    def race_again(self) -> None:
+        self.start_race()
+        self.begin_race()
+        self.playing = True
 
     @staticmethod
     def _maze_rect(pane: pygame.Rect) -> pygame.Rect:
@@ -209,28 +278,32 @@ class LabScene(Scene):
 
     # ============================================================== stepping
     def advance(self) -> bool:
-        """One tick of the active phase. Returns False when there is nothing left to do."""
-        if self.phase is Phase.GENERATING:
+        """One tick of the active phase. Returns False when there is nothing to run right now."""
+        if self.phase is Phase.BUILD:
             assert self.gen is not None
             self.gen.tick()
             if self.gen.done:
-                self.panes[0].view.flush()
-                self.start_race()
+                self.start_race()  # (the build view is replaced, so it needs no final repaint)
             return True
-        if self.phase is Phase.RACING:
+        if self.phase is Phase.RACE:
             assert self.race is not None
             self.race.tick()
+            for e in self.race.entries:
+                if e.run.done and e.key not in self.finish_order:
+                    self.finish_order.append(e.key)
             if self.race.done:
-                self.phase = Phase.FINISHED
-                self.skipping = False
+                self.flush()
+                self.finish_race()
             return True
         return False
 
     def step(self) -> None:
         """Single-step (pauses playback)."""
         self.playing = False
-        if self.phase is Phase.FINISHED:
-            self.notify("Finished - press R to rerun")
+        if self.phase is Phase.READY:
+            self.begin_race()
+        elif self.phase is Phase.RESULTS:
+            self.notify("The race is over: press Race again or New maze")
         self.advance()
         self.flush()
 
@@ -241,25 +314,32 @@ class LabScene(Scene):
     def update(self, dt: float) -> None:
         t0 = time.perf_counter()
         deadline = t0 + FRAME_BUDGET
-        if self.playing or self.skipping:
-            rate = math.inf if self.skipping else self.speed
-            if math.isinf(rate):
+        if self.tip_left > 0:
+            self.tip_left = max(0.0, self.tip_left - dt)
+        if self.phase is Phase.READY and self.playing and not self.help_open:
+            self.countdown -= dt
+            if self.countdown <= 0:
+                self.begin_race()
+        if self.phase is Phase.RACE:
+            self.race_elapsed += dt
+        if (self.playing or self.skipping) and self.phase in (Phase.BUILD, Phase.RACE):
+            phase = self.phase
+            if self.skipping:
                 todo = math.inf
             else:
-                self.acc += dt * rate
+                self.acc += dt * self.speed
                 todo = int(self.acc)
                 self.acc -= todo
             # Advance in small batches and repaint after each one, so painting
             # counts against the frame budget too.
             done = 0
-            while done < todo:
+            size = BATCH[phase]
+            while done < todo and self.phase is phase:
                 batch = 0
-                while batch < BATCH and done < todo and self.advance():
+                while batch < size and done < todo and self.phase is phase and self.advance():
                     batch += 1
                     done += 1
                 self.flush()
-                if batch < BATCH and done < todo:
-                    break  # nothing left to run
                 if time.perf_counter() > deadline:
                     self.acc = 0.0  # drop the backlog instead of spiralling
                     break
@@ -272,70 +352,96 @@ class LabScene(Scene):
         self.frame_ms = (time.perf_counter() - t0) * 1000
 
     # ============================================================== actions
-    def toggle_play(self) -> None:
-        if self.phase is Phase.FINISHED:
-            self.start_race()
+    def primary_label(self) -> str:
+        if self.phase is Phase.BUILD:
+            assert self.gen is not None
+            if self.playing:
+                return "Finish maze now"
+            return "Build maze" if self.gen.ticks == 0 else "Resume building"
+        if self.phase is Phase.READY:
+            return "Start race"
+        if self.phase is Phase.RACE:
+            return "Skip to results" if self.playing else "Resume race"
+        return "Race again"
+
+    def primary_action(self) -> None:
+        if self.phase in (Phase.BUILD, Phase.RACE):
+            if self.playing:
+                self.skip()
             self.playing = True
+        elif self.phase is Phase.READY:
+            self.begin_race()
+            self.playing = True
+        else:
+            self.race_again()
+
+    def toggle_play(self) -> None:
+        if self.phase is Phase.RESULTS:
+            self.race_again()
             return
         self.playing = not self.playing
+        self.skipping = self.skipping and self.playing
 
     def skip(self) -> None:
+        if self.phase is Phase.READY:
+            self.begin_race()
         self.skipping = True
 
-    def set_speed(self, v: float) -> None:
-        self.slider = 1.0 if v >= 0.97 else max(0.0, min(1.0, v))
+    def set_speed(self, index: int) -> None:
+        self.speed_index = max(0, min(len(SPEEDS) - 1, index))
 
-    def nudge_speed(self, delta: float) -> None:
-        self.set_speed(self.slider + delta)
-        self.notify(f"Speed: {self.speed_label()}")
-
-    def speed_label(self) -> str:
-        s = self.speed
-        return "instant" if math.isinf(s) else f"{s:.0f} steps/s" if s >= 2 else f"{s:.1f} step/s"
+    def nudge_speed(self, delta: int) -> None:
+        self.set_speed(self.speed_index + delta)
+        self.notify(f"Speed: {SPEEDS[self.speed_index][0]}")
 
     def cycle_generator(self, delta: int) -> None:
         self.gen_index = (self.gen_index + delta) % len(self.gen_keys)
-        self.notify(f"Generator: {GENERATORS[self.generator_key].name}")
         self.new_maze()
 
     def cycle_size(self, delta: int = 1) -> None:
         self.size_index = (self.size_index + delta) % len(SIZES)
-        _, rows, cols = self.size
-        self.notify(f"Size: {self.size[0]} {rows}x{cols}")
         self.new_maze()
+
+    def _restart_if_racing(self) -> None:
+        if self.phase is not Phase.BUILD:
+            self.start_race()
 
     def toggle_loops(self) -> None:
         self.loops = not self.loops
-        self.notify("Loops on: solvers can find different routes" if self.loops else "Loops off: perfect maze")
-        self.start_race()
+        self.notify("Loops on: more than one route to the goal" if self.loops else "Loops off: exactly one route")
+        self._restart_if_racing()
 
     def toggle_weighted(self) -> None:
         self.weighted = not self.weighted
-        self.notify("Weighted terrain: cells cost 1-9" if self.weighted else "Uniform terrain: every cell costs 1")
-        self.start_race()
+        self.notify("Mud on: brown cells cost up to 9x more" if self.weighted else "Mud off: every step costs 1")
+        if self.weighted and "dfs" in self.selected and "dijkstra" in SOLVERS and "dijkstra" not in self.selected:
+            # DFS ignores mud and its orange reads like mud; Dijkstra makes the mud story clearer.
+            self.selected[self.selected.index("dfs")] = "dijkstra"
+            self.selected.sort(key=self.solver_keys.index)
+            self.notify("Mud on: Dijkstra joins the race, as it knows mud is slow")
+        self._restart_if_racing()
 
     def toggle_solver(self, key: str) -> None:
-        self.focus = key
         if key in self.selected:
             if len(self.selected) == 1:
-                self.notify("At least one solver must race")
+                self.notify("At least one racer is needed")
                 return
             self.selected.remove(key)
         else:
             if len(self.selected) >= MAX_PANES:
-                self.notify(f"Up to {MAX_PANES} solvers at once")
+                self.notify(f"Up to {MAX_PANES} racers at once: untick one first")
                 return
             self.selected.append(key)
         self.selected.sort(key=self.solver_keys.index)
-        self.start_race()
+        self._restart_if_racing()
 
     def set_solvers(self, keys: list[str]) -> None:
         self.selected = [k for k in keys if k in SOLVERS][:MAX_PANES] or self.selected
-        self.start_race()
+        self._restart_if_racing()
 
     def set_endpoint(self, cell: Cell, *, goal: bool) -> None:
-        if self.phase is Phase.GENERATING:
-            self.notify("Wait for the maze to finish (Enter skips)")
+        if self.phase is Phase.BUILD:
+            self.notify("Wait for the maze to finish, then click to move START / GOAL")
             return
         if cell == (self.start if goal else self.goal):
             return
@@ -345,32 +451,69 @@ class LabScene(Scene):
             self.start = cell
         self.start_race()
 
+    def toggle_help(self) -> None:
+        self.help_open = not self.help_open
+        self.tip_left = 0.0
+
+    def dismiss_tip(self) -> None:
+        self.tip_left = 0.0
+
     def back_to_menu(self) -> None:
         from maze_rescue.scenes.menu import MenuScene
 
         self.app.switch(MenuScene(self.app))
 
+    # ============================================================ narration
+    def narration(self) -> str:
+        return story.narrate(
+            self.phase,
+            generator=self.generator_key,
+            racers=[p.key for p in self.panes] if self.phase is not Phase.BUILD else self.selected,
+            mud=self.weighted,
+            loops=self.loops,
+            countdown=self.countdown if self.playing and self.phase is Phase.READY else None,
+            finished=self.finish_order,
+            elapsed=self.race_elapsed,
+            summary=self.summary,
+        )
+
+    def legend_items(self) -> list[str]:
+        gen = self.gen
+        return story.legend(
+            self.phase,
+            mud=self.weighted,
+            has_frontier=bool(gen and gen.max_frontier),
+            has_head=bool(gen and gen.has_head),
+            prefilled=bool(gen and gen.prefilled),
+        )
+
     # ================================================================ input
     def handle_event(self, event: pygame.event.Event) -> None:
+        if self.help_open:
+            if event.type == pygame.MOUSEBUTTONDOWN or (
+                event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_h, pygame.K_F1, pygame.K_SLASH)
+            ):
+                self.help_open = False
+            return
+        if self.tip_visible:
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                self.dismiss_tip()
+                if self._tip_rect().collidepoint(event.pos):
+                    return
+            elif event.type == pygame.KEYDOWN:
+                self.dismiss_tip()
+                if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER):
+                    return
         for widget in self.widgets:
             if widget.handle_event(event):
                 return
-        if event.type == pygame.MOUSEMOTION:
-            for key, rect in self.solver_rows:
-                if rect.collidepoint(event.pos):
-                    self.focus = key
-        elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
-            for key, rect in self.solver_rows:
-                if rect.collidepoint(event.pos) and event.button == 1:
-                    self.toggle_solver(key)
-                    return
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
             for pane in self.panes:
-                cell = pane.view.cell_at(event.pos)
-                if cell is not None and pane.view.rect.collidepoint(event.pos):
-                    self.set_endpoint(cell, goal=event.button == 3)
+                if pane.view.rect.collidepoint(event.pos):
+                    cell = pane.view.cell_at(event.pos)
+                    if cell is not None:
+                        self.set_endpoint(cell, goal=event.button == 3)
                     return
-            if self.phase is Phase.FINISHED and self.show_results:
-                self.show_results = False
         elif event.type == pygame.KEYDOWN:
             self._handle_key(event)
 
@@ -379,14 +522,19 @@ class LabScene(Scene):
         shift = bool(event.mod & pygame.KMOD_SHIFT)
         if key == pygame.K_ESCAPE:
             self.back_to_menu()
+        elif key in (pygame.K_h, pygame.K_F1, pygame.K_SLASH, pygame.K_QUESTION):
+            self.toggle_help()
         elif key == pygame.K_SPACE:
             self.toggle_play()
         elif key in (pygame.K_RIGHT, pygame.K_PERIOD):
             self.step()
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            self.skip()
+            self.primary_action()
         elif key == pygame.K_r:
-            self.reset()
+            if self.phase is Phase.BUILD:
+                self.start_generation()
+            else:
+                self.race_again()
         elif key == pygame.K_n:
             self.new_maze()
         elif key == pygame.K_s:
@@ -395,14 +543,12 @@ class LabScene(Scene):
             self.cycle_generator(-1 if shift else 1)
         elif key == pygame.K_l:
             self.toggle_loops()
-        elif key == pygame.K_w:
+        elif key in (pygame.K_m, pygame.K_w):
             self.toggle_weighted()
-        elif key == pygame.K_t:
-            self.show_results = not self.show_results
         elif key in (pygame.K_MINUS, pygame.K_KP_MINUS):
-            self.nudge_speed(-1 / 12)
+            self.nudge_speed(-1)
         elif key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
-            self.nudge_speed(1 / 12)
+            self.nudge_speed(1)
         elif pygame.K_1 <= key <= pygame.K_9:
             i = key - pygame.K_1
             if i < len(self.solver_keys):
@@ -410,303 +556,486 @@ class LabScene(Scene):
 
     # ================================================================ panel
     def _build_panel(self) -> None:
-        x, w = PANEL_X + 14, SCREEN_W - PANEL_X - 28
+        x, w = PANEL_X + 16, SCREEN_W - PANEL_X - 32
         self.px, self.pw = x, w
+        half = (w - 8) // 2
+        self.menu_button = PushButton((x, 14, 92, 30), "< Menu", self.back_to_menu, size=14)
+        self.help_button = PushButton(
+            (x + w - 92, 14, 92, 30), "? Help", self.toggle_help, size=14, active=lambda: self.help_open
+        )
+        self.primary = PushButton((x, 58, w, 52), self.primary_label, self.primary_action, primary=True, size=22)
+        self.primary.visible = lambda: self.phase is not Phase.RESULTS
+        self.again_button = PushButton((x, 58, half + 30, 52), "Race again", self.race_again, primary=True, size=20)
+        self.new_button = PushButton((x + half + 38, 58, w - half - 38, 52), "New maze", self.new_maze, size=18)
+        for b in (self.again_button, self.new_button):
+            b.visible = lambda: self.phase is Phase.RESULTS
+
+        y = 140
+        self.maze_y = y - 18
         self.gen_selector = Selector(
-            (x, 34, w, 32),
+            (x, y, w, 30),
             lambda: GENERATORS[self.generator_key].name,
             lambda: self.cycle_generator(-1),
             lambda: self.cycle_generator(1),
         )
-        self.solver_top = 140
-        row_h = 23 if len(self.solver_keys) <= 7 else 19
-        self.solver_rows = [
-            (key, pygame.Rect(x, self.solver_top + i * row_h, w, row_h - 2)) for i, key in enumerate(self.solver_keys)
-        ]
-        y = self.solver_top + len(self.solver_keys) * row_h + 6
-        self.solver_desc_y = y
-        y += 56
-        half = (w - 8) // 2
-        self.loops_toggle = Toggle((x, y, half, 30), "Loops", lambda: self.loops, self.toggle_loops, hint="L")
-        self.weight_toggle = Toggle(
-            (x + half + 8, y, half, 30), "Weighted", lambda: self.weighted, self.toggle_weighted, hint="W"
-        )
-        y += 38
+        y += 36
         self.size_selector = Selector(
-            (x, y, w, 30),
-            lambda: f"{self.size[0]}  {self.size[1]}x{self.size[2]}",
-            lambda: self.cycle_size(-1),
-            lambda: self.cycle_size(1),
+            (x, y, half, 30), lambda: self.size[0], lambda: self.cycle_size(-1), lambda: self.cycle_size(1)
         )
+        self.loops_toggle = Toggle((x + half + 8, y, w - half - 8, 30), "Loops", lambda: self.loops, self.toggle_loops)
+        y += 36
+        self.mud_toggle = Toggle(
+            (x, y, w, 30), "Mud", lambda: self.weighted, self.toggle_weighted, note="(some cells cost more)"
+        )
+        y += 54
+        self.racers_y = y - 18
+        n = len(self.solver_keys)
+        card_h = 38 if n <= 7 else max(24, (300 - 4 * n) // n)
+        self.cards: list[SolverCard] = []
+        for i, key in enumerate(self.solver_keys):
+            card = SolverCard(
+                (x, y + i * (card_h + 4), w, card_h),
+                SOLVERS[key].name,
+                story.one_liner(key),
+                self.colors.get(key, style.ACCENT),
+                lambda k=key: k in self.selected,
+                lambda k=key: self.toggle_solver(k),
+            )
+            self.cards.append(card)
+        y += n * (card_h + 4) + 26
+        self.playback_y = y - 18
+        self.play_button = PushButton(
+            (x, y, half, 32),
+            lambda: "Pause" if self.playing and self.phase is not Phase.RESULTS else "Play",
+            self.toggle_play,
+            size=15,
+        )
+        self.step_button = PushButton((x + half + 8, y, w - half - 8, 32), "Step  >", self.step, size=15)
         y += 40
-        self.speed_slider = LogSlider((x, y, w, 36), lambda: self.slider, self.set_speed, self.speed_label)
-        y += 46
-        bw = (w - 3 * 6) // 4
-        labels = [
-            (lambda: "Pause" if self.playing else "Play", self.toggle_play, "Space"),
-            ("Step", self.step, ". / >"),
-            ("Reset", self.reset, "R"),
-            ("New", self.new_maze, "N"),
-        ]
-        self.buttons = [
-            PushButton((x + i * (bw + 6), y, bw, 40), label, cb, hint=hint)
-            for i, (label, cb, hint) in enumerate(labels)
-        ]
-        self.legend_y = y + 50
+        self.speed_picker = Segmented((x, y, w, 30), [s[0] for s in SPEEDS], lambda: self.speed_index, self.set_speed)
         self.widgets: list[Widget] = [
+            self.menu_button,
+            self.help_button,
+            self.primary,
+            self.again_button,
+            self.new_button,
             self.gen_selector,
-            self.loops_toggle,
-            self.weight_toggle,
             self.size_selector,
-            self.speed_slider,
-            *self.buttons,
+            self.loops_toggle,
+            self.mud_toggle,
+            *self.cards,
+            self.play_button,
+            self.step_button,
+            self.speed_picker,
         ]
+
+    def _panel_state(self) -> tuple[object, ...]:
+        return (self.phase, tuple(w.state() for w in self.widgets if w.visible()))
 
     def _draw_panel(self, surface: pygame.Surface) -> None:
+        key = self._panel_state()
+        if key != self._panel_key:
+            self._panel_key = key
+            self._render_panel(self._panel_surf)
+        surface.blit(self._panel_surf, PANEL.topleft, PANEL)
+
+    def _render_panel(self, surface: pygame.Surface) -> None:
         x, w = self.px, self.pw
-        surface.fill(style.PANEL, (PANEL_X, 0, SCREEN_W - PANEL_X, SCREEN_H))
+        surface.fill(style.PANEL, PANEL)
         pygame.draw.line(surface, style.BORDER, (PANEL_X, 0), (PANEL_X, SCREEN_H))
 
-        style.blit_text(surface, "GENERATOR", 13, style.MUTED, topleft=(x, 14))
-        style.blit_text(surface, "G / shift+G", 12, style.DIM, topright=(x + w, 15))
-        self.gen_selector.draw(surface)
-        desc = GENERATORS[self.generator_key].description
-        for i, line in enumerate(style.wrap(desc, 14, w)[:2]):
-            style.blit_text(surface, line, 14, style.MUTED, topleft=(x, 72 + i * 17))
+        def heading(label: str, y: int, note: str = "") -> None:
+            style.blit_text(surface, label, 13, style.MUTED, topleft=(x, y))
+            if note:
+                style.blit_text(surface, note, 12, style.DIM, topright=(x + w, y + 1))
 
-        style.blit_text(surface, "SOLVERS", 13, style.MUTED, topleft=(x, self.solver_top - 22))
-        style.blit_text(
-            surface, f"1-9 toggle, up to {MAX_PANES}", 12, style.DIM, topright=(x + w, self.solver_top - 21)
-        )
-        for i, (key, rect) in enumerate(self.solver_rows):
-            info = SOLVERS[key]
-            on = key in self.selected
-            if key == self.focus:
-                pygame.draw.rect(surface, style.CARD, rect, border_radius=6)
-            box = pygame.Rect(rect.x + 6, rect.centery - 7, 14, 14)
-            color = self.colors.get(key, style.ACCENT)
-            if on:
-                pygame.draw.rect(surface, color, box, border_radius=4)
-            else:
-                pygame.draw.rect(surface, style.DIM, box, 2, border_radius=4)
-            label = f"{i + 1}  {info.name}" if i < 9 else info.name
-            style.blit_text(
-                surface, label, 15, style.TEXT if on else style.MUTED, midleft=(box.right + 8, rect.centery + 1)
-            )
-            tags = " ".join(t for t, ok in (("weighted", info.weighted), ("optimal", info.optimal)) if ok)
-            if tags:
-                style.blit_text(surface, tags, 11, style.DIM, midright=(rect.right - 6, rect.centery + 1))
-        if self.focus in SOLVERS:
-            for i, line in enumerate(style.wrap(SOLVERS[self.focus].description, 14, w)[:3]):
-                style.blit_text(surface, line, 14, style.MUTED, topleft=(x, self.solver_desc_y + i * 17))
-
+        heading("MAZE", self.maze_y)
+        heading("RACERS", self.racers_y, f"pick up to {MAX_PANES}")
+        heading("PLAYBACK", self.playback_y)
         for widget in self.widgets:
-            if widget is not self.gen_selector:
+            if widget.visible():
                 widget.draw(surface)
-        style.blit_text(surface, "S", 12, style.DIM, midright=(x + w - 36, self.size_selector.rect.centery + 1))
-        self._draw_legend(surface, self.legend_y)
-        hints = "Left click: start   Right click: goal"
-        style.blit_text(surface, hints, 12, style.DIM, midbottom=(PANEL_X + (SCREEN_W - PANEL_X) // 2, SCREEN_H - 24))
-        hints = "Enter: skip   T: results   Esc: menu"
-        style.blit_text(surface, hints, 12, style.DIM, midbottom=(PANEL_X + (SCREEN_W - PANEL_X) // 2, SCREEN_H - 8))
-
-    def _draw_legend(self, surface: pygame.Surface, y: int) -> None:
-        x, w = self.px, self.pw
-        style.blit_text(surface, "LEGEND", 13, style.MUTED, topleft=(x, y))
-        y += 20
-        if self.phase is Phase.GENERATING:
-            items = [
-                ("Carved", style.FLOOR),
-                ("Unvisited", style.ROCK),
-                ("Frontier", style.GEN_FRONTIER),
-                ("Head", style.CURRENT),
-            ]
-        else:
-            items = [
-                ("Frontier", style.FRONTIER),
-                ("Current", style.CURRENT),
-                ("Start", style.START),
-                ("Goal", style.GOAL),
-            ]
-        col_w = w // 2
-        for i, (label, color) in enumerate(items):
-            cx = x + (i % 2) * col_w
-            cy = y + (i // 2) * 20
-            box = pygame.Rect(cx, cy + 2, 14, 14)
-            pygame.draw.rect(surface, color, box, border_radius=3)
-            pygame.draw.rect(surface, style.BORDER, box, 1, border_radius=3)
-            style.blit_text(surface, label, 14, style.TEXT, midleft=(box.right + 7, box.centery + 1))
-        y += 44
-        if self.phase is not Phase.GENERATING:
-            self._gradient_bar(surface, pygame.Rect(x, y, w, 10), style.HEAT, "Visited: early", "late")
-            y += 30
-            if self.weighted:
-                ramp = [style.terrain_floor(c) for c in range(1, 10)]
-                self._gradient_bar(surface, pygame.Rect(x, y, w, 10), ramp, "Terrain cost: 1", "9")
-
-    @staticmethod
-    def _gradient_bar(
-        surface: pygame.Surface, rect: pygame.Rect, colors: list[style.Color], left: str, right: str
-    ) -> None:
-        n = len(colors)
-        for i in range(rect.w):
-            pygame.draw.line(surface, colors[i * n // rect.w], (rect.x + i, rect.y), (rect.x + i, rect.bottom - 1))
-        pygame.draw.rect(surface, style.BORDER, rect, 1)
-        style.blit_text(surface, left, 12, style.MUTED, topleft=(rect.x, rect.bottom + 2))
-        style.blit_text(surface, right, 12, style.MUTED, topright=(rect.right, rect.bottom + 2))
 
     # ================================================================= draw
     def draw(self, surface: pygame.Surface) -> None:
-        surface.fill(style.ROCK)
-        self._draw_top_bar(surface)
+        surface.fill(style.ROCK, (0, 0, PANEL_X, SCREEN_H))
+        self._draw_steps(surface)
+        self._draw_caption(surface)
         for pane in self.panes:
             self._draw_pane(surface, pane)
-        if self.phase is Phase.FINISHED and self.show_results and self.race is not None:
-            self._draw_results(surface)
+        self._draw_legend(surface)
+        if self.phase is not Phase.BUILD and self.race is not None:
+            self._draw_board(surface)
         self._draw_panel(surface)
         self._draw_toast(surface)
+        if self.tip_visible:
+            self._draw_tip(surface)
+        if self.help_open:
+            self._draw_help(surface)
+
+    def _draw_steps(self, surface: pygame.Surface) -> None:
+        style.blit_text(surface, "ALGORITHM LAB", 24, style.TEXT, midleft=(16, 30))
+        current = story.STEP_OF[self.phase]
+        x = 236
+        for i, label in enumerate(story.STEPS):
+            done, active = i < current, i == current
+            center = (x + 13, 30)
+            if active:
+                pygame.draw.circle(surface, style.ACCENT, center, 13)
+            elif done:
+                pygame.draw.circle(surface, style.START, center, 13)
+            else:
+                pygame.draw.circle(surface, style.BORDER, center, 13, 2)
+            if done:
+                pts = [(center[0] - 6, 30), (center[0] - 2, 35), (center[0] + 6, 25)]
+                pygame.draw.lines(surface, style.OUTLINE, False, pts, 3)
+            else:
+                style.blit_text(surface, str(i + 1), 15, style.TEXT if active else style.DIM, center=(center[0], 31))
+            color = style.TEXT if active else style.MUTED if done else style.DIM
+            r = style.blit_text(surface, label, 18 if active else 16, color, midleft=(x + 33, 31))
+            if active:
+                pygame.draw.line(surface, style.ACCENT, (x, 50), (r.right, 50), 3)
+            x = r.right + 18
+            if i < len(story.STEPS) - 1:
+                cx = x + 4
+                pygame.draw.lines(surface, style.DIM, False, [(cx - 4, 24), (cx + 3, 30), (cx - 4, 36)], 2)
+                x += 24
+
+    def _draw_caption(self, surface: pygame.Surface) -> None:
+        rect = CAPTION
+        pygame.draw.rect(surface, style.CARD, rect, border_radius=10)
+        accent = style.GOLD if self.phase is Phase.RESULTS else style.ACCENT
+        pygame.draw.rect(
+            surface, accent, (rect.x, rect.y, 5, rect.h), border_top_left_radius=10, border_bottom_left_radius=10
+        )
+        text = self.narration()
+        for size, gap in ((17, 4), (15, 3), (14, 1)):
+            lines = style.wrap(text, size, rect.w - 36)
+            if len(lines) * (size + gap) <= rect.h - 4:
+                break
+        lines = lines[: (rect.h - 4) // (size + gap)]
+        top = rect.centery - len(lines) * (size + gap) // 2 + 1
+        for i, line in enumerate(lines):
+            style.blit_text(surface, line, size, style.TEXT, topleft=(rect.x + 20, top + i * (size + gap)))
 
     def _draw_toast(self, surface: pygame.Surface) -> None:
         msg, left = self.toast
         if msg and left > 0:
             surf = style.text(msg, 15, style.TEXT)
-            rect = surf.get_rect(midtop=(MAZE_AREA.centerx, MAZE_AREA.y + 34))
+            rect = surf.get_rect(midtop=(STAGE.centerx, STAGE.y + 36))
             bg = rect.inflate(24, 12)
             pygame.draw.rect(surface, style.CARD, bg, border_radius=10)
             pygame.draw.rect(surface, style.ACCENT, bg, 1, border_radius=10)
             surface.blit(surf, rect)
 
-    def _draw_top_bar(self, surface: pygame.Surface) -> None:
-        style.blit_text(surface, "ALGORITHM LAB", 30, style.TEXT, topleft=(14, 10))
-        _, rows, cols = self.size
-        if self.phase is Phase.GENERATING:
-            status = f"Generating  ·  {rows}x{cols}"
-        elif self.phase is Phase.RACING:
-            assert self.race is not None
-            status = f"Racing  ·  tick {self.race.ticks}  ·  {rows}x{cols}"
-        else:
-            assert self.race is not None
-            status = f"Finished in {self.race.ticks} ticks  ·  {rows}x{cols}"
-        extras = [t for t, on in (("loops", self.loops), ("weighted", self.weighted)) if on]
-        if extras and self.phase is not Phase.GENERATING:
-            status += "  ·  " + " + ".join(extras)
-        style.blit_text(surface, status, 17, style.MUTED, midleft=(282, 29))
-        state = "PLAYING" if self.playing else "PAUSED"
-        if self.phase is Phase.FINISHED:
-            state = "DONE"
-        state_color = style.START if state == "PLAYING" else style.FRONTIER if state == "PAUSED" else style.MUTED
-        r = style.blit_text(surface, state, 15, state_color, topright=(PANEL_X - 14, 11))
-        style.blit_text(surface, self.speed_label(), 13, style.DIM, topright=(PANEL_X - 14, r.bottom + 2))
+    def _header(self, surface: pygame.Surface, pane: Pane) -> pygame.Rect:
+        view = pane.view
+        bar = pygame.Rect(view.rect.x, view.rect.y - HEADER_H, view.rect.w, HEADER_H - 4)
+        pygame.draw.rect(surface, style.CARD, bar, border_radius=6)
+        pygame.draw.rect(
+            surface, pane.color, (bar.x, bar.y, 6, bar.h), border_top_left_radius=6, border_bottom_left_radius=6
+        )
+        return bar
+
+    def _badge(self, surface: pygame.Surface, label: str, color: style.Color, right: int, cy: int) -> int:
+        surf = style.text(label, 12, style.OUTLINE)
+        r = surf.get_rect(midright=(right - 6, cy + 1))
+        pygame.draw.rect(surface, color, r.inflate(12, 6), border_radius=8)
+        surface.blit(surf, r)
+        return r.left - 14
 
     def _draw_pane(self, surface: pygame.Surface, pane: Pane) -> None:
         view, run = pane.view, pane.run
         view.draw(surface)
-        bar = pygame.Rect(view.rect.x, view.rect.y - HEADER_H, view.rect.w, HEADER_H - 4)
-        pygame.draw.rect(surface, style.CARD, bar, border_radius=6)
-        pygame.draw.rect(
-            surface, pane.color, (bar.x, bar.y, 5, bar.h), border_top_left_radius=6, border_bottom_left_radius=6
-        )
-        stats_y = view.rect.bottom + 4
+        bar = self._header(surface, pane)
+        stats_y = view.rect.bottom + 5
 
-        if self.phase is Phase.GENERATING:
-            info = GENERATORS[pane.key]
-            style.blit_text(surface, info.name, 16, style.TEXT, midleft=(bar.x + 12, bar.centery + 1))
+        if self.phase is Phase.BUILD:
+            assert self.gen is not None
+            style.blit_text(surface, GENERATORS[pane.key].name, 16, style.TEXT, midleft=(bar.x + 14, bar.centery + 1))
             if run.current:
                 view.draw_cells(surface, run.current, style.CURRENT)
-            stats = (
-                f"steps {run.steps}   passages {run.carved}   walls {run.walls_added}   frontier {run.frontier_size}"
-            )
-            style.blit_text(surface, stats, 14, style.MUTED, topleft=(bar.x + 2, stats_y))
+            progress = min(1.0, self.gen.ticks / self.gen_total) if not self.gen.done else 1.0
+            label = f"Building the maze...  {progress:.0%}"
+            style.blit_text(surface, label, 13, style.MUTED, midright=(bar.right - 10, bar.centery + 1))
+            track = pygame.Rect(view.rect.x, stats_y + 6, view.rect.w, 8)
+            pygame.draw.rect(surface, style.CARD, track, border_radius=4)
+            fill = track.copy()
+            fill.w = max(8, int(track.w * progress))
+            pygame.draw.rect(surface, style.ACCENT, fill, border_radius=4)
             return
 
-        info = SOLVERS[pane.key]
-        style.blit_text(surface, info.name, 16, style.TEXT, midleft=(bar.x + 12, bar.centery + 1))
         if run.current:
             view.draw_cells(surface, run.current, style.CURRENT)
+        if run.found:
+            view.draw_path(surface, run.path, style.ROUTE, pane.reveal)
         view.draw_marker(surface, self.start, style.START)
         view.draw_marker(surface, self.goal, style.GOAL)
-        if run.found:
-            view.draw_path(surface, run.path, pane.color, pane.reveal)
-            view.draw_marker(surface, self.start, style.START)
-            view.draw_marker(surface, self.goal, style.GOAL)
+        view.draw_tag(surface, self.start, "START", style.START)
+        view.draw_tag(surface, self.goal, "GOAL", style.GOAL)
 
-        assert self.race is not None
-        rank = self.race.ranks().get(pane.key)
-        if run.done:
-            if rank is not None:
-                badge_color = style.RANK_COLORS.get(rank, style.MUTED)
-                label = f"#{rank}  FINISHED"
-            else:
-                badge_color, label = style.GOAL, "NO PATH"
-            surf = style.text(label, 13, style.OUTLINE)
-            r = surf.get_rect(midright=(bar.right - 10, bar.centery + 1))
-            pygame.draw.rect(surface, badge_color, r.inflate(12, 6), border_radius=8)
-            surface.blit(surf, r)
+        right = bar.right - 4
+        if self.phase is Phase.RESULTS and self.summary is not None:
+            s = self.summary
+            if s.explored and pane.key in s.explored.winners:
+                right = self._badge(surface, "FEWEST CELLS", style.SILVER, right, bar.centery)
+            if s.route and pane.key in s.route.winners:
+                right = self._badge(surface, s.route.title.split()[0].upper(), style.GOLD, right, bar.centery)
+        elif run.done:
+            label = "reached goal" if run.found else "no route"
+            style.blit_text(
+                surface, label, 13, style.START if run.found else style.GOAL, midright=(right - 6, bar.centery + 1)
+            )
+        elif self.phase is Phase.RACE:
+            style.blit_text(surface, "searching...", 13, style.DIM, midright=(right - 6, bar.centery + 1))
         else:
-            style.blit_text(surface, "searching...", 13, style.DIM, midright=(bar.right - 10, bar.centery + 1))
+            style.blit_text(surface, "ready", 13, style.DIM, midright=(right - 6, bar.centery + 1))
+        name = SOLVERS[pane.key].name
+        short = story.short_name(pane.key)
+        room = right - bar.x - 24 if right < bar.right - 4 else bar.w - 110
+        title = name if short in name else f"{name} ({short})"
+        for candidate in (title, name, short):
+            if style.text(candidate, 16).get_width() <= room:
+                title = candidate
+                break
+        else:
+            title = style.fit(short, 16, room)
+        style.blit_text(surface, title, 16, style.TEXT, midleft=(bar.x + 14, bar.centery + 1))
 
-        parts = [f"visited {run.visited}", f"frontier {run.frontier_size}"]
+        options = [f"Explored {run.visited} cells"]
         if run.found:
-            parts.append(f"path {run.path_length}")
+            route = f"{run.path_length} steps"
             if self.weighted:
-                parts.append(f"cost {run.path_cost}")
-        parts.append(f"steps {run.steps}")
-        stats = "   ".join(parts)
-        if style.text(stats, 14).get_width() > bar.w:
-            stats = "  ".join(parts)
-        if style.text(stats, 14).get_width() > bar.w:
-            stats = "  ".join(parts[:-1])
-        style.blit_text(surface, stats, 14, style.MUTED, topleft=(bar.x + 2, stats_y))
+                options = [
+                    f"Explored {run.visited} cells   ·   Route {route}, cost {run.path_cost}",
+                    f"Explored {run.visited}  ·  Route {route}, cost {run.path_cost}",
+                    f"Explored {run.visited}  ·  Route cost {run.path_cost}",
+                ]
+            else:
+                options = [
+                    f"Explored {run.visited} cells   ·   Route {route}",
+                    f"Explored {run.visited}  ·  Route {route}",
+                ]
+        stats = next((o for o in options if style.text(o, 14).get_width() <= view.rect.w), options[-1])
+        style.blit_text(surface, stats, 14, style.MUTED, topleft=(view.rect.x + 2, stats_y))
 
-    def _draw_results(self, surface: pygame.Surface) -> None:
+    # ---------------------------------------------------------------- legend
+    def _legend_swatch(self, surface: pygame.Surface, item: str, box: pygame.Rect) -> str:
+        if item == "digger":
+            pygame.draw.rect(surface, style.CURRENT, box, border_radius=4)
+            return "Working here"
+        if item == "candidate":
+            pygame.draw.rect(surface, style.GEN_FRONTIER, box, border_radius=3)
+            return "Candidates"
+        if item == "built":
+            pygame.draw.rect(surface, style.FLOOR, box)
+            pygame.draw.rect(surface, style.WALL, box, 1)
+            return "Maze so far"
+        if item == "rock":
+            pygame.draw.rect(surface, style.ROCK, box)
+            pygame.draw.rect(surface, style.WALL_DIM, box, 1)
+            return "Solid rock"
+        if item in ("start", "goal"):
+            color = style.START if item == "start" else style.GOAL
+            pygame.draw.circle(surface, style.OUTLINE, box.center, 8)
+            pygame.draw.circle(surface, color, box.center, 7)
+            return item.upper()
+        if item == "explored":
+            colors = [self.colors.get(p.key, style.ACCENT) for p in self.panes] or [style.ACCENT]
+            ramp = style.explored_ramp(colors[0], 4)
+            w = box.w * 2
+            for i, c in enumerate(ramp):
+                surface.fill(c, (box.x + i * w // 4, box.y, w // 4 + 1, box.h))
+            box.w = w
+            return "Explored (darker = earlier)"
+        if item == "next":
+            pygame.draw.rect(surface, style.FLOOR, box)
+            surface.fill(style.NEXT_DOT, box.inflate(-9, -9))
+            return "Next to check"
+        if item == "now":
+            pygame.draw.rect(surface, style.CURRENT, box.inflate(-2, -2), border_radius=4)
+            return "Checking now"
+        if item == "route":
+            y = box.centery
+            pygame.draw.line(surface, style.OUTLINE, (box.x - 2, y), (box.right + 10, y), 7)
+            pygame.draw.line(surface, style.ROUTE, (box.x, y), (box.right + 8, y), 3)
+            box.w += 10
+            return "Route found"
+        if item == "mud":
+            surface.fill(style.terrain_floor(5), box)
+            surface.set_clip(box)
+            for off in (4, 11):
+                pygame.draw.line(
+                    surface, style.MUD_STRIPE, (box.x + off - 8, box.bottom + 4), (box.x + off + 10, box.y - 6), 3
+                )
+            surface.set_clip(None)
+            return "Mud: more stripes = slower (up to 9x)"
+        return item
+
+    def _draw_legend(self, surface: pygame.Surface) -> None:
+        y = (STAGE if self.phase is Phase.BUILD else RACE_STAGE).bottom + 8
+        x = STAGE.x + 4
+        style.blit_text(surface, "KEY", 12, style.DIM, midleft=(x, y + 8))
+        x += 34
+        for item in self.legend_items():
+            box = pygame.Rect(x, y + 1, 14, 14)
+            label = self._legend_swatch(surface, item, box)
+            r = style.blit_text(surface, label, 14, style.MUTED, midleft=(box.right + 7, y + 9))
+            x = r.right + 22
+
+    # ---------------------------------------------------------------- results
+    def _draw_board(self, surface: pygame.Surface) -> None:
+        """Scoreboard under the panes: awards on the left, a live comparison on the right."""
         assert self.race is not None
-        rows = self.race.results()
-        best_len = min((r.path_length for r in rows if r.found), default=0)
-        best_cost = min((r.path_cost for r in rows if r.found), default=0)
-        cols = [
-            ("#", 40),
-            ("Solver", 230),
-            ("Visited", 90),
-            ("Frontier", 90),
-            ("Path", 80),
-            ("Cost", 80),
-            ("Steps", 90),
+        s = self.summary
+        board = BOARD
+        pygame.draw.rect(surface, style.PANEL, board, border_radius=12)
+        pygame.draw.rect(surface, style.BORDER, board, 1, border_radius=12)
+
+        # Awards (decided once everyone has finished).
+        x, y = board.x + 14, board.y + 12
+        route_title = "Cheapest path" if self.weighted else "Shortest path"
+        tiles = (
+            (s.route if s else None, route_title, style.GOLD),
+            (s.explored if s else None, "Fewest cells explored", style.SILVER),
+        )
+        for award, title, color in tiles:
+            tile = pygame.Rect(x, y, 300, 84)
+            pygame.draw.rect(surface, style.CARD, tile, border_radius=10)
+            pygame.draw.rect(surface, color if award else style.BORDER, tile, 1, border_radius=10)
+            medal = color if award else style.BORDER
+            self._medal(surface, (tile.x + 30, tile.centery), medal)
+            style.blit_text(
+                surface, title.upper(), 13, color if award else style.DIM, topleft=(tile.x + 60, tile.y + 10)
+            )
+            if award is None:
+                waiting = "Decided when everyone finishes" if self.phase is Phase.RACE else "Race not started yet"
+                waiting = style.fit(waiting, 15, tile.w - 70)
+                style.blit_text(surface, waiting, 15, style.DIM, topleft=(tile.x + 60, tile.y + 38))
+            else:
+                names = story.join_names([story.short_name(k) for k in award.winners])
+                size = 24 if style.text(names, 24).get_width() <= tile.w - 72 else 17
+                names = style.fit(names, size, tile.w - 72)
+                style.blit_text(surface, names, size, style.TEXT, midleft=(tile.x + 60, tile.y + 44))
+                style.blit_text(surface, award.detail, 15, style.MUTED, topleft=(tile.x + 60, tile.y + 58))
+            y += 92
+
+        # Comparison: route and cells explored per racer (bars grow live during the race).
+        left = board.x + 336
+        right = board.right - 16
+        top = board.y + 12
+        route_x = left + 236
+        bar_x = route_x + 124
+        style.blit_text(surface, "RACER", 12, style.DIM, topleft=(left, top))
+        style.blit_text(surface, "ROUTE COST" if self.weighted else "ROUTE", 12, style.DIM, topleft=(route_x, top))
+        style.blit_text(surface, "CELLS EXPLORED  (share of the maze)", 12, style.DIM, topleft=(bar_x, top))
+        total = len(self.maze)
+        entries = self.race.entries
+        row_h = min(42, (board.bottom - top - 26) // max(1, len(entries)))
+        y = top + 22
+        for e in entries:
+            run = e.run
+            color = self.colors.get(e.key, style.ACCENT)
+            cy = y + row_h // 2
+            pygame.draw.circle(surface, color, (left + 7, cy - 6), 6)
+            style.blit_text(surface, story.short_name(e.key), 17, style.TEXT, midleft=(left + 20, cy - 6))
+            blurb = style.fit(story.one_liner(e.key), 12, route_x - left - 30)
+            style.blit_text(surface, blurb, 12, style.DIM, midleft=(left + 20, cy + 11))
+            if run.found:
+                value = run.path_cost if self.weighted else run.path_length
+                text = f"{value}" if self.weighted else f"{value} steps"
+                rr = style.blit_text(surface, text, 17, style.TEXT, midleft=(route_x, cy + 1))
+                if s is not None and s.route is not None:
+                    pct = s.longer_pct.get(e.key, 0)
+                    if e.key in s.route.winners:
+                        style.blit_text(surface, "best", 13, style.GOLD, midleft=(rr.right + 8, cy + 1))
+                    elif pct:
+                        style.blit_text(surface, f"+{pct}%", 13, style.GOAL, midleft=(rr.right + 8, cy + 1))
+            elif run.done:
+                style.blit_text(surface, "no route", 16, style.GOAL, midleft=(route_x, cy + 1))
+            else:
+                style.blit_text(surface, "-", 17, style.DIM, midleft=(route_x, cy + 1))
+            bar_w = right - bar_x - 70
+            track = pygame.Rect(bar_x, cy - 8, bar_w, 16)
+            pygame.draw.rect(surface, style.CARD, track, border_radius=5)
+            if run.visited:
+                fill = track.copy()
+                fill.w = max(6, int(bar_w * run.visited / total))
+                pygame.draw.rect(surface, color, fill, border_radius=5)
+            label = f"{run.visited}  ({run.visited / total:.0%})"
+            style.blit_text(surface, label, 14, style.MUTED, midleft=(track.right + 10, cy + 1))
+            y += row_h
+
+    @staticmethod
+    def _medal(surface: pygame.Surface, center: tuple[int, int], color: style.Color) -> None:
+        cx, cy = center
+        pygame.draw.polygon(
+            surface,
+            style.lerp(color, style.OUTLINE, 0.35),
+            [(cx - 9, cy - 20), (cx - 2, cy - 20), (cx - 2, cy - 4), (cx - 9, cy - 6)],
+        )
+        pygame.draw.polygon(
+            surface,
+            style.lerp(color, style.OUTLINE, 0.35),
+            [(cx + 9, cy - 20), (cx + 2, cy - 20), (cx + 2, cy - 4), (cx + 9, cy - 6)],
+        )
+        pygame.draw.circle(surface, style.OUTLINE, (cx, cy + 5), 15)
+        pygame.draw.circle(surface, color, (cx, cy + 5), 13)
+        pygame.draw.circle(surface, style.lerp(color, (255, 255, 255), 0.45), (cx, cy + 5), 7, 2)
+
+    # ---------------------------------------------------------------- overlays
+    @staticmethod
+    def _tip_rect() -> pygame.Rect:
+        rect = pygame.Rect(0, 0, 620, 150)
+        rect.midbottom = (STAGE.centerx, STAGE.bottom - 16)
+        return rect
+
+    def _draw_tip(self, surface: pygame.Surface) -> None:
+        card = self._tip_rect()
+        pygame.draw.rect(surface, style.OUTLINE, card.move(0, 4), border_radius=14)
+        pygame.draw.rect(surface, style.PANEL, card, border_radius=14)
+        pygame.draw.rect(surface, style.ACCENT, card, 2, border_radius=14)
+        style.blit_text(surface, "Welcome to the Algorithm Lab", 20, style.TEXT, topleft=(card.x + 20, card.y + 14))
+        lines = [
+            "1.  Watch a maze get built, one cell at a time.",
+            "2.  Then path-finding algorithms race from START to GOAL.",
+            "3.  See who found the shortest route, and who explored the least.",
         ]
-        width = sum(w for _, w in cols) + 40
-        height = 120 + 34 * len(rows)
-        card = pygame.Rect(0, 0, width, height)
-        card.center = MAZE_AREA.center
-        surface.blit(_shade(), MAZE_AREA.topleft)
+        for i, line in enumerate(lines):
+            style.blit_text(surface, line, 16, style.MUTED, topleft=(card.x + 22, card.y + 48 + i * 24))
+        hint = "Click or press any key to dismiss"
+        style.blit_text(surface, hint, 12, style.DIM, bottomright=(card.right - 16, card.bottom - 10))
+
+    def _draw_help(self, surface: pygame.Surface) -> None:
+        shade = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        shade.fill((8, 8, 16, 170))
+        surface.blit(shade, (0, 0))
+        card = pygame.Rect(0, 0, 600, 430)
+        card.center = (SCREEN_W // 2, SCREEN_H // 2)
         pygame.draw.rect(surface, style.PANEL, card, border_radius=14)
         pygame.draw.rect(surface, style.BORDER, card, 1, border_radius=14)
-        style.blit_text(surface, "RACE RESULTS", 24, style.TEXT, topleft=(card.x + 20, card.y + 16))
-        sub = f"Same maze, same start and goal, one expansion per solver per tick ({self.race.ticks} ticks)"
-        style.blit_text(surface, sub, 13, style.MUTED, topleft=(card.x + 20, card.y + 46))
-        y = card.y + 76
-        x = card.x + 20
-        for name, w in cols:
-            style.blit_text(surface, name.upper(), 12, style.DIM, topleft=(x, y))
-            x += w
-        y += 22
-        for row in rows:
-            x = card.x + 20
-            rank_color = style.RANK_COLORS.get(row.rank or 0, style.MUTED)
-            cells = [
-                (str(row.rank) if row.rank else "-", rank_color),
-                (SOLVERS[row.key].name, style.TEXT),
-                (str(row.visited), style.TEXT),
-                (str(row.frontier), style.TEXT),
-                (
-                    str(row.path_length) if row.found else "-",
-                    style.START if row.path_length == best_len else style.TEXT,
-                ),
-                (str(row.path_cost) if row.found else "-", style.START if row.path_cost == best_cost else style.TEXT),
-                (str(row.steps), style.TEXT),
-            ]
-            pygame.draw.circle(surface, self.colors.get(row.key, style.ACCENT), (x + 46, y + 10), 5)
-            for i, ((value, color), (_, w)) in enumerate(zip(cells, cols, strict=True)):
-                style.blit_text(surface, value, 17, color, topleft=(x + (16 if i == 1 else 0), y))
-                x += w
-            y += 34
-        foot = "green = best path length / cost     T: hide     R: rerun     N: new maze"
-        style.blit_text(surface, foot, 12, style.DIM, bottomleft=(card.x + 20, card.bottom - 12))
+        style.blit_text(surface, "Keyboard and mouse", 22, style.TEXT, topleft=(card.x + 24, card.y + 18))
+        rows = [
+            ("Enter", "Next step (the big blue button)"),
+            ("Space", "Play / pause"),
+            ("Right arrow", "Advance one tick"),
+            ("- / +", "Slower / faster"),
+            ("N", "New maze"),
+            ("R", "Race again on the same maze"),
+            ("G / Shift+G", "Next / previous maze builder"),
+            ("S", "Maze size"),
+            ("L", "Loops (extra routes) on / off"),
+            ("M", "Mud on / off"),
+            ("1 - 9", "Add / remove a racer"),
+            ("Left click maze", "Move START"),
+            ("Right click maze", "Move GOAL"),
+            ("Esc", "Back to the menu"),
+        ]
+        y = card.y + 58
+        for k, desc in rows:
+            style.blit_text(surface, k, 15, style.ACCENT, topleft=(card.x + 28, y))
+            style.blit_text(surface, desc, 15, style.MUTED, topleft=(card.x + 210, y))
+            y += 25
+        style.blit_text(
+            surface, "Click anywhere to close", 12, style.DIM, bottomright=(card.right - 18, card.bottom - 12)
+        )
