@@ -29,6 +29,21 @@ class Scene:
     def draw(self, surface: pygame.Surface) -> None: ...
 
 
+def _refit_web_canvas() -> None:
+    """Ask pygbag's page to re-fit the canvas now that the game window has its real size.
+
+    pygbag sizes the canvas before ``set_mode`` runs and only re-fits on a browser
+    resize, so without this the 16:9 game is stretched into a square until the
+    visitor resizes the window.
+    """
+    try:
+        import platform  # pygbag replaces this module with a bridge to the browser
+
+        platform.window.eval("setTimeout(() => window.dispatchEvent(new Event('resize')), 100)")
+    except Exception:  # never let a cosmetic fix stop the game from starting
+        pass
+
+
 class App:
     def __init__(self, settings: Settings | None = None) -> None:
         pygame.init()
@@ -42,6 +57,8 @@ class App:
         flags = 0 if IS_WEB else pygame.SCALED | pygame.RESIZABLE
         self.screen = pygame.display.set_mode(WINDOW_SIZE, flags)
         pygame.display.set_caption("Maze Rescue")
+        if IS_WEB:
+            _refit_web_canvas()
         self.clock = pygame.time.Clock()
         self.settings = settings or Settings()
         self.scene: Scene | None = None
