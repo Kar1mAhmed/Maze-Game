@@ -116,8 +116,12 @@ class App:
         self.switch(first_scene or MenuScene(self))
         self._apply_switch()
         self.play_music()
+        # In the browser, ``await asyncio.sleep(0)`` hands control back once per animation frame, so
+        # the page already paces the loop; asking SDL to cap the rate as well would only make it wait
+        # (or busy-wait) on the main thread that also runs the page. The clock still measures dt.
+        cap = 0 if IS_WEB else FPS
         while self.running:
-            dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
+            dt = min(self.clock.tick(cap) / 1000.0, 0.05)
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     self.quit()
