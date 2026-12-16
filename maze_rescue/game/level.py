@@ -43,7 +43,8 @@ class Level:
             braid=settings.braid,
         )
         self.start: Cell = (0, 0)
-        candidates = [c for c in self.maze.cells() if c != self.start]
+        self.bomb_cell: Cell = (self.maze.rows // 2, self.maze.cols // 2)
+        candidates = [c for c in self.maze.cells() if c not in (self.start, self.bomb_cell)]
         count = min(settings.kids, len(candidates))
         self.kids: dict[Cell, pygame.Surface] = {
             cell: assets.image(f"kid-{self.rng.randrange(4)}.png", (KID_SIZE, KID_SIZE))
@@ -52,7 +53,6 @@ class Level:
         self.kid_phase = {cell: self.rng.random() * math.tau for cell in self.kids}
         self.total_kids = count
         self.rescued = 0
-        self.bomb_cell: Cell = (self.maze.rows // 2, self.maze.cols // 2)
         self.time = 0.0
 
         self.width = self.maze.cols * TILE + 2 * MARGIN
@@ -162,10 +162,6 @@ class Level:
 
     # ----------------------------------------------------------------- gameplay
     @property
-    def remaining(self) -> list[Cell]:
-        return list(self.kids)
-
-    @property
     def done(self) -> bool:
         return not self.kids
 
@@ -255,7 +251,3 @@ class Level:
             surface.blit(img, img.get_rect(center=(cx + ox, cy + oy + bob)))
         self.player.draw(surface, offset)
         surface.set_clip(clip)
-
-    @staticmethod
-    def solver_name(key: str) -> str:
-        return SOLVERS[key].name

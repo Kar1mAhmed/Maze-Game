@@ -232,6 +232,31 @@ def test_session_best_score(app):
     assert first.new_best and app.best_score == first.score
     worse = enter(app, ResultsScene(app, won=False, seconds=40, rescued=1, total=3, size=(8, 9), time_limit=40))
     assert not worse.new_best and worse.best == first.score
+    # A loss never becomes the session best, even with a high score on a huge maze.
+    app.best_score = 0.0
+    big_loss = enter(app, ResultsScene(app, won=False, seconds=40, rescued=19, total=20, size=(60, 60), time_limit=40))
+    assert not big_loss.new_best and app.best_score == 0.0
+
+
+def test_power_with_no_path_animates_without_crashing(app):
+    """Regression: a solver that finds no route (e.g. wall follower on a loop island) used to crash drawing."""
+    from maze_rescue.core.maze import Maze
+    from maze_rescue.game.level import Level
+    from maze_rescue.game.power import Power
+    from maze_rescue.scenes.play import PlayScene
+
+    sealed = Maze(3, 3)
+    sealed.carve((0, 0), (0, 1))
+    power = Power.run(sealed, (0, 0), [(2, 2)], "bfs")
+    assert power.path == ()
+    assert power.stats().endswith("no path")
+
+    scene = enter(app, PlayScene(app, seed=1))
+    level: Level = scene.level
+    level.overlay = power
+    for _ in range(120):  # through exploration, path phase and fade
+        scene.update(1 / 60)
+        scene.draw(app.screen)
 
 
 # ---------------------------------------------------------------- widgets

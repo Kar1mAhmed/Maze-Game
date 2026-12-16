@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pygame
 
 from maze_rescue.algorithms import GENERATORS
 from maze_rescue.app import App, Scene
-from maze_rescue.config import BOMB_RANGE, COLS_RANGE, KIDS_RANGE, ROWS_RANGE, WINDOW_SIZE
+from maze_rescue.config import BOMB_RANGE, COLS_RANGE, KIDS_RANGE, ROWS_RANGE, WINDOW_SIZE, Settings
 from maze_rescue.scenes.menu import background
 from maze_rescue.ui import theme
 from maze_rescue.ui.widgets import Button, Stepper, StepperList
@@ -29,7 +31,8 @@ class OptionsScene(Scene):
         def row(i: int) -> pygame.Rect:
             return pygame.Rect(self.card.left + 20, self.card.top + 96 + i * ROW_H, CARD_W - 40, ROW_H - 6)
 
-        def rng(get, bounds: tuple[int, int]):
+        def within(get: Callable[[], int], bounds: tuple[int, int]) -> Callable[[int], bool]:
+            """Can the value still move in direction ``d`` without leaving ``bounds``?"""
             return lambda d: bounds[0] < get() if d < 0 else get() < bounds[1]
 
         specs = [
@@ -38,21 +41,21 @@ class OptionsScene(Scene):
                 "Height of the maze in cells",
                 lambda: str(self.s.rows),
                 lambda d: self._set("rows", _clamp(self.s.rows + 5 * d, ROWS_RANGE)),
-                rng(lambda: self.s.rows, ROWS_RANGE),
+                within(lambda: self.s.rows, ROWS_RANGE),
             ),
             (
                 "Maze columns",
                 "Width of the maze in cells",
                 lambda: str(self.s.cols),
                 lambda d: self._set("cols", _clamp(self.s.cols + 5 * d, COLS_RANGE)),
-                rng(lambda: self.s.cols, COLS_RANGE),
+                within(lambda: self.s.cols, COLS_RANGE),
             ),
             (
                 "Kids to rescue",
                 "Hidden around the maze",
                 lambda: str(self.s.kids),
                 lambda d: self._set("kids", _clamp(self.s.kids + d, KIDS_RANGE)),
-                rng(lambda: self.s.kids, KIDS_RANGE),
+                within(lambda: self.s.kids, KIDS_RANGE),
             ),
             (
                 "Bomb timer",
@@ -77,8 +80,6 @@ class OptionsScene(Scene):
                 for i, (label, hint, value, change, can) in enumerate(specs)
             ]
         )
-        # Backwards-compatible view of the rows: (label, value getter, change(d)).
-        self.rows = [(s.label, s.value, s.change) for s in self.steppers.steppers]
         from maze_rescue.scenes.menu import MenuScene
 
         self.back = Button(
@@ -86,7 +87,7 @@ class OptionsScene(Scene):
         )
 
     @property
-    def s(self):
+    def s(self) -> Settings:
         return self.app.settings
 
     def _set(self, name: str, value: object) -> None:

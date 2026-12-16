@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from functools import cache
-
 import pygame
 
 from maze_rescue import __version__, assets
@@ -15,7 +13,7 @@ from maze_rescue.ui.widgets import Button, ButtonList
 ENTER_TIME = 0.45
 
 
-@cache
+@theme.cached_surface
 def background() -> pygame.Surface:
     """The low-poly art, toned down with a vertical gradient so text on top stays readable."""
     art = pygame.transform.smoothscale(assets.image("Background3.png"), WINDOW_SIZE).convert()
