@@ -156,9 +156,11 @@ class Maze:
     def braid(self, fraction: float, rng: random.Random | None = None) -> int:
         """Remove dead ends to create loops.
 
-        ``fraction`` (0..1) of the current dead ends get one extra wall knocked
-        down, preferring a neighbour that is itself a dead end. Returns the
-        number of walls removed.
+        Visits ``fraction`` (0..1) of the current dead ends in random order and
+        knocks down one extra wall at each, preferring a neighbour that is itself
+        a dead end. A dead end already opened by an earlier carve is skipped, so
+        the number of walls removed (the return value) can be lower than
+        ``fraction`` times the dead-end count.
         """
         if not 0.0 <= fraction <= 1.0:
             raise ValueError("fraction must be between 0 and 1")
