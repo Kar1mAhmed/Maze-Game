@@ -8,7 +8,7 @@ class Kid(pygame.sprite.Sprite):
         
         # Getting random kid photo
         kid_photo = str(random.randint(0,3))
-        self.image =pygame.image.load(os.path.join("assets\Images", f"kid-{kid_photo}.png")).convert_alpha()
+        self.image =pygame.image.load(os.path.join("assets", "Images", f"kid-{kid_photo}.png")).convert_alpha()
         
         self.Width = character_size
         self.Height = character_size
