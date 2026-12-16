@@ -33,6 +33,9 @@ from maze_rescue.core.steps import Step
     "Rushes towards whichever open cell looks closest to the goal; quick but not shortest.",
 )
 def greedy(maze: Maze, start: Cell, goals: frozenset[Cell]) -> Iterator[Step]:
+    if not goals:  # nothing to aim for: the heuristic is undefined, and there is no path
+        yield steps.path(())
+        return
     counter = itertools.count()
     parent: dict[Cell, Cell | None] = {start: None}
     heap: list[tuple[int, int, Cell]] = [(nearest_goal_distance(start, goals), next(counter), start)]

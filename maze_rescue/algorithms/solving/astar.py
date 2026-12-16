@@ -39,6 +39,9 @@ from maze_rescue.core.steps import Step
     weighted=True,
 )
 def astar(maze: Maze, start: Cell, goals: frozenset[Cell]) -> Iterator[Step]:
+    if not goals:  # nothing to aim for: the heuristic is undefined, and there is no path
+        yield steps.path(())
+        return
     counter = itertools.count()
     dist: dict[Cell, int] = {start: 0}
     parent: dict[Cell, Cell | None] = {start: None}
