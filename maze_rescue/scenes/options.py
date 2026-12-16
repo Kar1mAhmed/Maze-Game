@@ -9,8 +9,7 @@ import pygame
 from maze_rescue.algorithms import GENERATORS
 from maze_rescue.app import App, Scene
 from maze_rescue.config import BOMB_RANGE, COLS_RANGE, KIDS_RANGE, ROWS_RANGE, WINDOW_SIZE, Settings
-from maze_rescue.scenes.menu import background
-from maze_rescue.ui import theme
+from maze_rescue.ui import backdrop, theme
 from maze_rescue.ui.widgets import Button, Stepper, StepperList
 
 ROW_H = 54
@@ -125,7 +124,7 @@ class OptionsScene(Scene):
             self.back.handle_event(event)
 
     def draw(self, surface: pygame.Surface) -> None:
-        surface.blit(background(), (0, 0))
+        backdrop.draw(surface)
         cx = WINDOW_SIZE[0] // 2
         theme.draw_text(surface, "Options", theme.FONT_H1, theme.TEXT, shadow=True, center=(cx, 54))
         theme.draw_panel(surface, self.card)
