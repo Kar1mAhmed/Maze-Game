@@ -80,7 +80,7 @@ class SolvePainter(Painter):
     def __init__(self, run: AlgorithmRun, maze: Maze, *, weighted: bool) -> None:
         super().__init__(run, maze)
         self.weighted = weighted
-        self.total = len(maze)
+        self.heat_span = max(1, len(maze) // 2)
 
     def uniform_color(self) -> style.Color | None:
         run = self.run
@@ -92,8 +92,9 @@ class SolvePainter(Painter):
         cost = self.maze.cost(cell) if self.weighted else 1
         if order is not None:
             # Normalised by maze size (not by this run's total) so the same
-            # colour means the same moment in every pane of a race.
-            color = style.heat(order / self.total)
+            # colour means the same moment in every pane of a race; the scale
+            # tops out once half the maze has been expanded.
+            color = style.heat(order / self.heat_span)
         elif cell in run.frontier:
             color = style.FRONTIER
         else:
