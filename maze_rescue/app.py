@@ -13,6 +13,7 @@ import pygame
 
 from maze_rescue import assets
 from maze_rescue.config import FPS, WINDOW_SIZE, Settings
+from maze_rescue.ui import theme
 
 
 class Scene:
@@ -32,8 +33,11 @@ class App:
     def __init__(self, settings: Settings | None = None) -> None:
         pygame.init()
         assets.clear_cache()
+        theme.clear_cache()
         with contextlib.suppress(pygame.error):  # no audio device: sounds become no-ops
             pygame.mixer.init()
+        with contextlib.suppress(pygame.error, FileNotFoundError):
+            pygame.display.set_icon(pygame.image.load(assets.path("Images", "hero.png")))
         flags = pygame.SCALED | pygame.RESIZABLE
         self.screen = pygame.display.set_mode(WINDOW_SIZE, flags)
         pygame.display.set_caption("Maze Rescue")
@@ -42,6 +46,9 @@ class App:
         self.scene: Scene | None = None
         self._next: Scene | None = None
         self.running = True
+        self.show_fps = False
+        self.best_score = 0.0
+        """Best score of this session (shown on the results screen)."""
 
     # -- scenes ---------------------------------------------------------------
     def switch(self, scene: Scene) -> None:
@@ -74,6 +81,17 @@ class App:
         if pygame.mixer.get_init():
             pygame.mixer.music.stop()
 
+    def draw_fps(self, surface: pygame.Surface) -> None:
+        theme.draw_text(
+            surface,
+            f"{self.clock.get_fps():.0f} FPS",
+            theme.FONT_TINY,
+            theme.SUCCESS,
+            background=theme.PANEL,
+            padding=4,
+            bottomleft=(12, surface.get_height() - 10),
+        )
+
     # -- loop -----------------------------------------------------------------
     async def run(self, first_scene: Scene | None = None) -> None:
         from maze_rescue.scenes.menu import MenuScene
@@ -86,11 +104,15 @@ class App:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     self.quit()
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_F3:
+                    self.show_fps = not self.show_fps
                 elif self.scene is not None:
                     self.scene.handle_event(event)
             if self.scene is not None:
                 self.scene.update(dt)
                 self.scene.draw(self.screen)
+            if self.show_fps:
+                self.draw_fps(self.screen)
             pygame.display.flip()
             self._apply_switch()
             await asyncio.sleep(0)
