@@ -408,7 +408,7 @@ class LabScene(Scene):
 
     def toggle_loops(self) -> None:
         self.loops = not self.loops
-        self.notify("Shortcuts on: more than one route to the goal" if self.loops else "Shortcuts off: one route only")
+        self.notify("Loops on: more than one route to the goal" if self.loops else "Loops off: exactly one route")
         self._restart_if_racing()
 
     def toggle_weighted(self) -> None:
@@ -582,9 +582,7 @@ class LabScene(Scene):
         self.size_selector = Selector(
             (x, y, half, 30), lambda: self.size[0], lambda: self.cycle_size(-1), lambda: self.cycle_size(1)
         )
-        self.loops_toggle = Toggle(
-            (x + half + 8, y, w - half - 8, 30), "Shortcuts", lambda: self.loops, self.toggle_loops
-        )
+        self.loops_toggle = Toggle((x + half + 8, y, w - half - 8, 30), "Loops", lambda: self.loops, self.toggle_loops)
         y += 36
         self.mud_toggle = Toggle(
             (x, y, w, 30), "Mud", lambda: self.weighted, self.toggle_weighted, note="(some cells cost more)"
@@ -1026,7 +1024,7 @@ class LabScene(Scene):
             ("R", "Race again on the same maze"),
             ("G / Shift+G", "Next / previous maze builder"),
             ("S", "Maze size"),
-            ("L", "Shortcuts (extra routes) on / off"),
+            ("L", "Loops (extra routes) on / off"),
             ("M", "Mud on / off"),
             ("1 - 9", "Add / remove a racer"),
             ("Left click maze", "Move START"),
