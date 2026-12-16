@@ -114,4 +114,14 @@ def test_round_ends_when_time_runs_out(app):
 def test_score_guards_against_zero_time():
     from maze_rescue.scenes.results import score
 
-    assert score(3, 0.0, (10, 10)) == 3 * 100 + 20
+    assert score(rescued=3, total=3, seconds=0.0, size=(12, 16), time_limit=0, won=True) == 1000
+    assert score(rescued=0, total=0, seconds=5, size=(12, 16), time_limit=60, won=False) == 0
+
+
+def test_win_always_outscores_loss_on_same_maze():
+    from maze_rescue.scenes.results import score
+
+    for size in [(5, 5), (12, 16), (60, 60)]:
+        slow_win = score(rescued=5, total=5, seconds=99, size=size, time_limit=100, won=True)
+        near_loss = score(rescued=4, total=5, seconds=100, size=size, time_limit=100, won=False)
+        assert slow_win > near_loss

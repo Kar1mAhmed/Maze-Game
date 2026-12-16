@@ -1,0 +1,322 @@
+"""Headless tests for the polished game UI: powers, pause, minimap, widgets and chunked rendering."""
+
+import pygame
+import pytest
+
+from maze_rescue.app import App
+from maze_rescue.config import Settings
+
+
+@pytest.fixture
+def app():
+    a = App(Settings(rows=8, cols=9, kids=3, music=False))
+    yield a
+    pygame.quit()
+
+
+def key(k):
+    return pygame.event.Event(pygame.KEYDOWN, key=k, mod=0, unicode="")
+
+
+def click(pos, button=1):
+    return pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=pos, button=button)
+
+
+def enter(app, scene):
+    app.switch(scene)
+    app._apply_switch()
+    scene.draw(app.screen)
+    return scene
+
+
+# ------------------------------------------------------------------ powers
+def test_power_slots_follow_order_and_skip_missing(monkeypatch):
+    from maze_rescue.algorithms import SOLVERS
+    from maze_rescue.game import power
+
+    slots = power.power_slots()
+    assert slots[1] == "bfs" and slots[2] == "dfs"
+    for number, solver in slots.items():
+        assert solver in SOLVERS
+        if number <= len(power.POWER_ORDER):
+            assert solver == power.POWER_ORDER[number - 1]
+
+    monkeypatch.delitem(SOLVERS, "dfs")
+    slots = power.power_slots()
+    assert 2 not in slots and slots[1] == "bfs"
+
+
+def test_every_power_key_has_a_distinct_colour():
+    from maze_rescue.game.power import POWER_ORDER
+    from maze_rescue.ui import theme
+
+    colours = [theme.SOLVER_COLORS[k] for k in POWER_ORDER]
+    assert len(set(colours)) == len(POWER_ORDER)
+
+
+def test_power_records_exploration_and_animates(app):
+    from maze_rescue.algorithms import solve
+    from maze_rescue.game.level import Level
+    from maze_rescue.game.power import EXPLORE_TIME, Power
+
+    level = Level(app.settings, seed=5)
+    power = Power.run(level.maze, level.start, level.kids.keys(), "bfs")
+    expected = solve(level.maze, level.start, level.kids.keys(), "bfs")
+    assert power.path == expected.path
+    assert power.explored == len(power.visit_at) > 0
+    assert power.stats() == f"BFS explored {power.explored} cells · path {len(power.path) - 1}"
+    assert power.stats(with_name=False).startswith("explored ")
+    assert max(power.visit_at.values()) < EXPLORE_TIME
+
+    assert power.path_progress == 0 and power.explore_alpha == 1
+    power.update(EXPLORE_TIME)
+    assert power.path_progress == 0
+    power.update(10)
+    assert power.finished and power.path_progress == 1 and power.explore_alpha == 0
+
+
+def test_toggle_switches_and_hides(app):
+    from maze_rescue.game.level import Level
+
+    level = Level(app.settings, seed=3)
+    level.toggle_path("bfs")
+    assert level.overlay_key == "bfs"
+    level.toggle_path("dfs")
+    assert level.overlay_key == "dfs"
+    level.toggle_path("dfs")
+    assert level.overlay is None
+    level.toggle_path("not-a-solver")
+    assert level.overlay is None
+
+
+def test_number_keys_and_aliases_trigger_powers(app):
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=1))
+    scene.handle_event(key(pygame.K_1))
+    assert scene.level.overlay_key == "bfs"
+    for _ in range(90):  # play the whole animation, drawing every frame
+        scene.update(1 / 60)
+        scene.draw(app.screen)
+    assert scene.level.overlay.finished
+    scene.handle_event(key(pygame.K_1))
+    assert scene.level.overlay is None
+    scene.handle_event(key(pygame.K_e))
+    assert scene.level.overlay_key == "dfs"
+    scene.handle_event(key(pygame.K_q))
+    assert scene.level.overlay_key == "bfs"
+    scene.handle_event(key(pygame.K_2))
+    assert scene.level.overlay_key == "dfs"
+
+
+# ------------------------------------------------------------- pause / map
+def test_pause_freezes_timer_and_resumes(app):
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=1))
+    scene.update(0.5)
+    scene.handle_event(key(pygame.K_ESCAPE))
+    assert scene.paused
+    before = scene.elapsed
+    for _ in range(30):
+        scene.update(0.1)
+        scene.draw(app.screen)
+    assert scene.elapsed == before
+    scene.handle_event(key(pygame.K_p))
+    assert not scene.paused
+    scene.update(0.1)
+    assert scene.elapsed > before
+
+
+def test_pause_menu_restart_and_main_menu(app):
+    from maze_rescue.scenes.menu import MenuScene
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=9))
+    scene.handle_event(key(pygame.K_p))
+    scene.handle_event(key(pygame.K_DOWN))
+    scene.handle_event(key(pygame.K_RETURN))  # Restart
+    app._apply_switch()
+    assert isinstance(app.scene, PlayScene) and app.scene is not scene
+    assert app.scene.seed == 9 and not app.scene.paused
+
+    scene = app.scene
+    scene.handle_event(key(pygame.K_p))
+    menu_button = scene.pause_menu.buttons[2]
+    scene.handle_event(click(menu_button.rect.center))
+    app._apply_switch()
+    assert isinstance(app.scene, MenuScene)
+
+
+def test_minimap_toggle(app):
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=1))
+    assert scene.show_minimap
+    scene.handle_event(key(pygame.K_m))
+    assert not scene.show_minimap
+    scene.draw(app.screen)
+
+
+def test_minimap_is_small_for_big_mazes():
+    from maze_rescue.game.level import Level
+    from maze_rescue.game.minimap import MAX_SIZE, Minimap
+
+    pygame.init()
+    try:
+        level = Level(Settings(rows=60, cols=60, kids=2), seed=1)
+        w, h = Minimap(level).surface.get_size()
+        assert w <= MAX_SIZE + 1 and h <= MAX_SIZE + 1
+    finally:
+        pygame.quit()
+
+
+# --------------------------------------------------------- chunked rendering
+def test_chunk_cache_is_bounded_on_max_maze():
+    from maze_rescue.game import level as level_mod
+    from maze_rescue.game.level import CHUNK_PX, MAX_CHUNKS, Level
+
+    a = App(Settings(rows=60, cols=60, kids=2, music=False))
+    try:
+        level = Level(a.settings, seed=1)
+        view = pygame.Rect(0, 64, 1280, 656)
+        for row in range(0, 60, 6):
+            for col in range(0, 60, 6):
+                level.player.hitbox.center = level.cell_center((row, col))
+                level.draw(a.screen, view)
+        assert len(level._chunks) <= MAX_CHUNKS
+        assert all(s.get_width() <= CHUNK_PX and s.get_height() <= CHUNK_PX for s in level._chunks.values())
+        assert level.cached_chunk_bytes <= MAX_CHUNKS * CHUNK_PX * CHUNK_PX * 4
+        assert not hasattr(level, "background"), "no whole-maze surface any more"
+        assert level_mod.MAX_CHUNKS * CHUNK_PX**2 * 4 < 16 * 2**20
+    finally:
+        pygame.quit()
+
+
+def test_chunks_draw_walls_across_boundaries(app):
+    from maze_rescue.core.maze import Direction
+    from maze_rescue.game.level import CHUNK_PX, MARGIN, Level
+    from maze_rescue.ui import theme
+
+    level = Level(Settings(rows=12, cols=12, kids=1), seed=2)
+
+    def pixel(x, y):
+        return tuple(level.chunk((y // CHUNK_PX, x // CHUNK_PX)).get_at((x % CHUNK_PX, y % CHUNK_PX)))[:3]
+
+    assert pixel(MARGIN + 20, MARGIN) == theme.WALL  # outer top wall
+    assert pixel(MARGIN, MARGIN + 20) == theme.WALL  # outer left wall
+    for cell in level.maze.cells():
+        right = level.cell_rect(cell).right
+        if right % CHUNK_PX in (0, 1, 2) or right % CHUNK_PX >= CHUNK_PX - 3:  # wall straddles a chunk edge
+            expected = theme.WALL if level.maze.has_wall(cell, Direction.E) else None
+            if expected:
+                assert pixel(right, level.cell_rect(cell).centery) == expected
+                assert pixel(right - 1, level.cell_rect(cell).centery) == expected
+
+
+# ---------------------------------------------------------------- results
+def test_star_rating():
+    from maze_rescue.scenes.results import stars
+
+    assert stars(False, 10, 60) == 0
+    assert stars(True, 20, 60) == 3
+    assert stars(True, 45, 60) == 2
+    assert stars(True, 59, 60) == 1
+    assert stars(True, 10, None) == 1
+
+
+def test_session_best_score(app):
+    from maze_rescue.scenes.results import ResultsScene
+
+    first = enter(app, ResultsScene(app, won=True, seconds=10, rescued=3, total=3, size=(8, 9), time_limit=40))
+    assert first.new_best and app.best_score == first.score
+    worse = enter(app, ResultsScene(app, won=False, seconds=40, rescued=1, total=3, size=(8, 9), time_limit=40))
+    assert not worse.new_best and worse.best == first.score
+    # A loss never becomes the session best, even with a high score on a huge maze.
+    app.best_score = 0.0
+    big_loss = enter(app, ResultsScene(app, won=False, seconds=40, rescued=19, total=20, size=(60, 60), time_limit=40))
+    assert not big_loss.new_best and app.best_score == 0.0
+
+
+def test_power_with_no_path_animates_without_crashing(app):
+    """Regression: a solver that finds no route (e.g. wall follower on a loop island) used to crash drawing."""
+    from maze_rescue.core.maze import Maze
+    from maze_rescue.game.level import Level
+    from maze_rescue.game.power import Power
+    from maze_rescue.scenes.play import PlayScene
+
+    sealed = Maze(3, 3)
+    sealed.carve((0, 0), (0, 1))
+    power = Power.run(sealed, (0, 0), [(2, 2)], "bfs")
+    assert power.path == ()
+    assert power.stats().endswith("no path")
+
+    scene = enter(app, PlayScene(app, seed=1))
+    level: Level = scene.level
+    level.overlay = power
+    for _ in range(120):  # through exploration, path phase and fade
+        scene.update(1 / 60)
+        scene.draw(app.screen)
+
+
+# ---------------------------------------------------------------- widgets
+def test_options_steppers_keyboard_and_arrows(app):
+    from maze_rescue.config import KIDS_RANGE
+    from maze_rescue.scenes.options import OptionsScene
+
+    scene = enter(app, OptionsScene(app))
+    kids = app.settings.kids
+    scene.handle_event(key(pygame.K_DOWN))
+    scene.handle_event(key(pygame.K_DOWN))
+    assert scene.steppers.selected == 2
+    scene.handle_event(key(pygame.K_RIGHT))
+    assert app.settings.kids == kids + 1
+    scene.handle_event(key(pygame.K_LEFT))
+    assert app.settings.kids == kids
+
+    rows = app.settings.rows
+    first = scene.steppers.steppers[0]
+    scene.handle_event(click(first.arrow_rect(1).center))
+    assert app.settings.rows == rows + 5
+    scene.handle_event(click(first.arrow_rect(-1).center))
+    assert app.settings.rows == rows
+
+    app.settings.kids = KIDS_RANGE[1]
+    scene.steppers.select(2)
+    scene.handle_event(key(pygame.K_RIGHT))  # already at the limit
+    assert app.settings.kids == KIDS_RANGE[1]
+    scene.draw(app.screen)
+
+
+def test_button_keeps_lab_compatible_signature(app):
+    from maze_rescue.ui import theme
+    from maze_rescue.ui.widgets import Button
+
+    clicks = []
+    b = Button("Run", (200, 200), clicks.append, size=30, hover=theme.SUCCESS)
+    b.handle_event(pygame.event.Event(pygame.MOUSEMOTION, pos=b.rect.center, rel=(0, 0), buttons=(0, 0, 0)))
+    assert b.hovered
+    assert b.handle_event(click(b.rect.center, 3))
+    assert clicks == [3]
+    b.draw(app.screen)
+    for name in ("BG", "PANEL", "TEXT", "MUTED", "ACCENT", "FRONTIER", "VISITED", "CURRENT", "PATH"):
+        assert hasattr(theme, name)
+    assert theme.solver_color("bfs") == theme.SOLVER_COLORS["bfs"]
+    theme.draw_text(app.screen, "hi", 20, center=(10, 10))
+
+
+def test_menu_keyboard_navigation(app):
+    from maze_rescue.scenes.menu import MenuScene
+    from maze_rescue.scenes.options import OptionsScene
+
+    scene = enter(app, MenuScene(app))
+    scene.handle_event(key(pygame.K_DOWN))
+    scene.handle_event(key(pygame.K_DOWN))
+    scene.handle_event(key(pygame.K_RETURN))
+    app._apply_switch()
+    assert isinstance(app.scene, OptionsScene)
+
+
+def test_fps_overlay_draws(app):
+    app.show_fps = True
+    app.draw_fps(app.screen)
