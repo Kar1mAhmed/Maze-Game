@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import pygame
 
+from maze_rescue import assets
 from maze_rescue.app import App, Scene
 from maze_rescue.config import WINDOW_SIZE
-from maze_rescue.scenes.menu import background
-from maze_rescue.ui import theme
-from maze_rescue.ui.widgets import Button, ButtonList
+from maze_rescue.ui import backdrop, theme
+from maze_rescue.ui.widgets import Button, ButtonList, play_icon
 
 STAR_DELAY = 0.25  # seconds between stars popping in
+CARD = (600, 470)
+CARD_TOP = 56
 
 
 BASE_AREA = 12 * 16  # the default maze size scores 1000 for a full rescue with no time bonus
@@ -72,17 +74,29 @@ class ResultsScene(Scene):
             ("Session best", f"{self.best:.0f}"),
         ]
         self.lines = [f"{k}: {v}" for k, v in self.stats]
+        self.rescued, self.total = rescued, total
+        self.tiles = [
+            ("TIME", f"{seconds:.1f}s", f"of {time_limit:.0f}s" if time_limit else ""),
+            ("KIDS", f"{rescued}/{total}", "rescued"),
+            ("MAZE", f"{size[0]} x {size[1]}", "cells"),
+        ]
+        self.card = pygame.Rect(0, 0, *CARD)
+        self.card.midtop = (WINDOW_SIZE[0] // 2, CARD_TOP)
+        self._card_surface: pygame.Surface | None = None
         cx = WINDOW_SIZE[0] // 2
+        by = self.card.bottom + 56
         self.buttons = [
             Button(
                 "Play again",
-                (cx - 130, 590),
+                (cx - 136, by),
                 lambda _: app.switch(PlayScene(app)),
-                size=theme.FONT_H3 - 4,
-                width=240,
-                hover=theme.SUCCESS,
+                size=theme.FONT_BODY + 4,
+                width=256,
+                hover=theme.PRIMARY,
+                primary=True,
+                icon=play_icon,
             ),
-            Button("Menu", (cx + 130, 590), lambda _: app.switch(MenuScene(app)), size=theme.FONT_H3 - 4, width=240),
+            Button("Menu", (cx + 136, by), lambda _: app.switch(MenuScene(app)), size=theme.FONT_BODY + 4, width=256),
         ]
         self.menu = ButtonList(self.buttons, focus=0)
 
@@ -98,47 +112,94 @@ class ResultsScene(Scene):
     def update(self, dt: float) -> None:
         self.t += dt
 
-    def draw(self, surface: pygame.Surface) -> None:
-        surface.blit(background(), (0, 0))
-        cx = WINDOW_SIZE[0] // 2
-        card = pygame.Rect(0, 0, 560, 450)
-        card.midtop = (cx, 70)
-        theme.draw_panel(surface, card)
+    # ------------------------------------------------------------------ drawing
+    def _render_card(self) -> pygame.Surface:
+        """Everything on the card except the animated stars, rendered once."""
+        w, h = CARD
+        surf = pygame.Surface((w, h + 8), pygame.SRCALPHA)
+        rect = pygame.Rect(0, 0, w, h)
+        theme.draw_panel(surf, rect, alpha=235)
+        accent = theme.SUCCESS if self.won else theme.DANGER
+        band = pygame.Rect(0, 0, w, 6)
+        pygame.draw.rect(surf, accent, band, border_top_left_radius=theme.RADIUS, border_top_right_radius=theme.RADIUS)
+        cx = w // 2
 
-        title, color = ("You saved them!", theme.SUCCESS) if self.won else ("Boom! Time's up", theme.DANGER)
-        theme.draw_text(surface, title, theme.FONT_H1 - 8, color, shadow=True, center=(cx, card.top + 60))
+        title = "You saved them!" if self.won else "Boom! Time's up"
+        theme.draw_label(surf, "ROUND COMPLETE" if self.won else "ROUND OVER", accent, center=(cx, 34))
+        theme.draw_text(surf, title, theme.FONT_H1 - 8, theme.TEXT, shadow=True, center=(cx, 78))
+        if self.won:
+            sub = "Every kid is safe" if self.total != 1 else "The kid is safe"
+        else:
+            sub = f"{self.rescued} of {self.total} kids made it out"
+        theme.draw_text(surf, sub, theme.FONT_SMALL, theme.MUTED, center=(cx, 128))
+        if self.won:  # the hero and the kids he saved, beside the title
+            hero = assets.image("heroE.png", (48, 48))
+            surf.blit(hero, hero.get_rect(center=(52, 78)))
+            kid = assets.image("kid-1.png", (48, 48))
+            surf.blit(kid, kid.get_rect(center=(w - 52, 78)))
+        else:
+            bomb = assets.image("time-bomb.png", (44, 44))
+            surf.blit(bomb, bomb.get_rect(center=(52, 78)))
+            surf.blit(bomb, bomb.get_rect(center=(w - 52, 78)))
 
-        for i in range(3):
-            appear = theme.ease_out((self.t - 0.2 - i * STAR_DELAY) / 0.3)
-            filled = i < self.stars and appear > 0
-            radius = 30 * (0.6 + 0.4 * appear) if filled else 30
-            if i == 1:
-                radius *= 1.2
-            y = card.top + 148 - (10 if i == 1 else 0)
-            theme.draw_star(surface, (cx + (i - 1) * 84, y), radius, filled)
-
-        y = card.top + 222
-        for label, value in self.stats:
-            highlight = label == "Score"
-            theme.draw_text(surface, label, theme.FONT_BODY, theme.MUTED, midleft=(card.left + 70, y))
-            theme.draw_text(
-                surface,
-                value,
-                theme.FONT_BODY + (4 if highlight else 0),
-                theme.GOLD if highlight else theme.TEXT,
-                midright=(card.right - 70, y),
-            )
-            y += 46
-            if label == "Score":
-                pygame.draw.line(surface, theme.PANEL_BORDER, (card.left + 60, y - 23), (card.right - 60, y - 23))
+        # Score block (stars are drawn live above it).
+        theme.draw_label(surf, "SCORE", theme.SUBTLE, center=(cx, 236))
+        score_rect = theme.draw_text(
+            surf, f"{self.score:.0f}", theme.FONT_H1, theme.GOLD, shadow=True, center=(cx, 280)
+        )
         if self.new_best:
             theme.draw_text(
-                surface,
+                surf,
                 "NEW BEST",
                 theme.FONT_TINY,
                 theme.BG,
                 background=theme.GOLD,
                 padding=5,
-                midleft=(card.left + 70 + theme.text_size("Session best", theme.FONT_BODY)[0] + 18, y - 46),
+                midleft=(score_rect.right + 16, score_rect.centery),
             )
+
+        # Three stat tiles.
+        tile_w, gap = 168, 12
+        x = cx - (3 * tile_w + 2 * gap) // 2
+        for label, value, note in self.tiles:
+            tile = pygame.Rect(x, 330, tile_w, 82)
+            pygame.draw.rect(surf, theme.PANEL_LIGHT, tile, border_radius=theme.RADIUS_S + 2)
+            theme.draw_label(surf, label, theme.SUBTLE, midtop=(tile.centerx, tile.top + 10))
+            theme.draw_text(surf, value, theme.FONT_BODY + 2, theme.TEXT, center=(tile.centerx, tile.top + 44))
+            if note:
+                theme.draw_text(surf, note, theme.FONT_TINY, theme.MUTED, midtop=(tile.centerx, tile.top + 60))
+            x += tile_w + gap
+        theme.draw_text(surf, f"Session best  {self.best:.0f}", theme.FONT_SMALL, theme.MUTED, center=(cx, h - 28))
+        return surf
+
+    def draw(self, surface: pygame.Surface) -> None:
+        backdrop.draw(surface)
+        if self._card_surface is None:
+            self._card_surface = self._render_card()
+        card = self.card
+        surface.blit(self._card_surface, card)
+        cx = card.centerx
+        for i in range(3):
+            appear = theme.ease_out((self.t - 0.2 - i * STAR_DELAY) / 0.3)
+            filled = i < self.stars and appear > 0
+            radius = 26 * (0.6 + 0.4 * appear) if filled else 26
+            if i == 1:
+                radius *= 1.25
+            y = card.top + 186 - (8 if i == 1 else 0)
+            theme.draw_star(surface, (cx + (i - 1) * 76, y), radius, filled)
         self.menu.draw(surface)
+        draw_hints(surface, (("ENTER", "play again"), ("ESC", "menu")))
+
+
+def draw_hints(surface: pygame.Surface, hints: tuple[tuple[str, str], ...]) -> None:
+    """A centred row of ``[KEY] action`` hints along the bottom edge (same spot as the menu footer)."""
+    gap, size = theme.SPACE_XL, theme.FONT_SMALL - 2
+    widths = [
+        theme.text_size(k, theme.FONT_TINY)[0] + 12 + theme.SPACE_S + theme.text_size(t, size)[0] for k, t in hints
+    ]
+    x = (surface.get_width() - sum(widths) - gap * (len(hints) - 1)) // 2
+    y = surface.get_height() - theme.SPACE_L
+    for (k, text), w in zip(hints, widths, strict=True):
+        cap = theme.draw_keycap(surface, k, midleft=(x, y))
+        theme.draw_text(surface, text, size, theme.MUTED, midleft=(cap.right + theme.SPACE_S, y))
+        x += w + gap

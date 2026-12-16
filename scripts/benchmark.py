@@ -1,11 +1,13 @@
-"""Headless frame-time benchmark for the gameplay scene.
+"""Headless frame-time benchmark for the gameplay scene and the menu screens.
 
 Runs ``PlayScene`` without a window (``SDL_VIDEODRIVER=dummy``) for a few maze
 sizes while the hero walks around and a solver power is active, then prints the
-average / p95 frame time and how much pixel memory the level keeps alive.
+average / p95 frame time and how much pixel memory the level keeps alive. It
+then times the title, options, pause and results screens the same way.
 
-    py scripts/benchmark.py            # 600 frames per size
+    py scripts/benchmark.py            # 600 frames per size / screen
     py scripts/benchmark.py --frames 2000 --sizes 20 40 60
+    py scripts/benchmark.py --no-screens
 """
 
 from __future__ import annotations
@@ -100,10 +102,48 @@ def bench(size: int, frames: int) -> dict[str, float]:
     }
 
 
+def bench_screens(frames: int) -> list[tuple[str, float, float]]:
+    """Average and p95 frame time (ms) of each non-gameplay screen, input idle."""
+    from maze_rescue.scenes.menu import MenuScene
+    from maze_rescue.scenes.options import OptionsScene
+    from maze_rescue.scenes.play import PlayScene
+    from maze_rescue.scenes.results import ResultsScene
+
+    app = App(Settings(rows=20, cols=20, kids=4, music=False))
+
+    def paused() -> PlayScene:
+        scene = PlayScene(app, seed=42)
+        scene.pause()
+        return scene
+
+    factories = {
+        "menu": lambda: MenuScene(app),
+        "options": lambda: OptionsScene(app),
+        "pause": paused,
+        "results": lambda: ResultsScene(app, won=True, seconds=30, rescued=4, total=4, size=(20, 20), time_limit=80),
+    }
+    rows = []
+    for name, make in factories.items():
+        scene = make()
+        app.switch(scene)
+        app._apply_switch()
+        times = []
+        for _ in range(frames):
+            t = time.perf_counter()
+            scene.update(1 / 60)
+            scene.draw(app.screen)
+            times.append(time.perf_counter() - t)
+        times = sorted(times[10:])  # skip the first frames, which fill the render caches
+        rows.append((name, statistics.fmean(times) * 1000, times[int(len(times) * 0.95) - 1] * 1000))
+    pygame.quit()
+    return rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--sizes", type=int, nargs="+", default=[20, 60])
+    parser.add_argument("--no-screens", action="store_true", help="only benchmark gameplay")
     args = parser.parse_args()
 
     print(f"{'maze':>7} {'frames':>7} {'build ms':>9} {'avg ms':>8} {'p95 ms':>8} {'max FPS':>8} {'level MB':>9}")
@@ -113,6 +153,10 @@ def main() -> None:
             f"{size:>3}x{size:<3} {r['frames']:>7} {r['build_ms']:>9.1f} {r['avg_ms']:>8.2f} "
             f"{r['p95_ms']:>8.2f} {1000 / r['avg_ms']:>8.0f} {r['level_mb']:>9.1f}"
         )
+    if not args.no_screens:
+        print(f"\n{'screen':>7} {'avg ms':>8} {'p95 ms':>8} {'max FPS':>8}")
+        for name, avg, p95 in bench_screens(args.frames):
+            print(f"{name:>7} {avg:>8.2f} {p95:>8.2f} {1000 / avg:>8.0f}")
 
 
 if __name__ == "__main__":
