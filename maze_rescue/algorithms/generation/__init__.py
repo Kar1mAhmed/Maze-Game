@@ -8,6 +8,7 @@ from maze_rescue.algorithms.generation import (  # noqa: F401
     kruskal,
     prim,
     recursive_backtracker,
+    recursive_division,
     sidewinder,
     wilson,
 )
