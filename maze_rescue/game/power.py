@@ -144,26 +144,45 @@ class Power:
     def _draw_exploration(
         self, surface: pygame.Surface, level: Level, offset: tuple[int, int], view: pygame.Rect
     ) -> None:
+        # Hot path (runs every frame for every visible cell): plain ints and dict lookups only,
+        # no Rect objects, and each tile surface is looked up once per alpha level per frame.
         fade = self.explore_alpha
         t = self.t
+        color = self.color
+        visit_get = self.visit_at.get
+        frontier_get = self.frontier_at.get
+        ring = _tile(color, _quantise(150 * fade), filled=False)
+        filled: dict[int, pygame.Surface | None] = {}
+        settled = _tile(color, _quantise(95 * fade), filled=True)  # explored and done flashing
+        flash_end = REVEAL_FLASH
         blits = []
+        append = blits.append
+        origin = level.cell_rect((0, 0))
+        x0, y0, tile_px = origin.x + offset[0], origin.y + offset[1], origin.w
         (r0, c0), (r1, c1) = level.visible_cells(offset, view)
         for row in range(r0, r1 + 1):
+            y = y0 + row * tile_px
             for col in range(c0, c1 + 1):
                 cell = (row, col)
-                at = self.visit_at.get(cell)
+                at = visit_get(cell)
                 if at is not None and at <= t:
-                    flash = max(0.0, 1 - (t - at) / REVEAL_FLASH)
-                    alpha = (95 + 110 * flash) * fade
-                    tile = _tile(self.color, _quantise(alpha), filled=True)
+                    age = t - at
+                    if age >= flash_end:
+                        tile = settled
+                    else:
+                        alpha = _quantise((95 + 110 * (1 - age / flash_end)) * fade)
+                        tile = filled.get(alpha)
+                        if tile is None and alpha not in filled:
+                            tile = filled[alpha] = _tile(color, alpha, filled=True)
                 else:
-                    at = self.frontier_at.get(cell)
+                    at = frontier_get(cell)
                     if at is None or at > t:
                         continue
-                    tile = _tile(self.color, _quantise(150 * fade), filled=False)
+                    tile = ring
                 if tile is not None:
-                    blits.append((tile, level.cell_rect(cell).move(offset).topleft))
-        surface.fblits(blits)
+                    append((tile, (x0 + col * tile_px, y)))
+        if blits:
+            surface.fblits(blits)
 
     def _draw_path(self, surface: pygame.Surface, level: Level, offset: tuple[int, int], view: pygame.Rect) -> None:
         if not self._segments:

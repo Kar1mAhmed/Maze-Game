@@ -1,23 +1,34 @@
-"""Headless frame-time benchmark for the gameplay scene and the menu screens.
+"""Headless frame-time benchmark for every screen of the game.
 
-Runs ``PlayScene`` without a window (``SDL_VIDEODRIVER=dummy``) for a few maze
-sizes while the hero walks around and a solver power is active, then prints the
-average / p95 frame time and how much pixel memory the level keeps alive. It
-then times the title, options, pause and results screens the same way.
+Runs each scene without a window or sound (``SDL_VIDEODRIVER=dummy``,
+``SDL_AUDIODRIVER=dummy``) and times ``update`` + ``draw`` per frame:
 
-    py scripts/benchmark.py            # 600 frames per size / screen
-    py scripts/benchmark.py --frames 2000 --sizes 20 40 60
-    py scripts/benchmark.py --no-screens
+* **menu**, **options**, **pause**, **results**: the menu-style screens;
+* **play-N**: an N x N maze while the hero zig-zags around and a solver power
+  is re-triggered every ~1.3 s, so its exploration animation is always running.
+
+It prints the average / p95 frame time and how much pixel memory the level keeps
+alive. ``--profile`` adds a cProfile breakdown per scene. WebAssembly CPython in
+the browser is roughly 3-5x slower than this, so aim for ~3 ms here.
+
+    py scripts/benchmark.py                      # every scene, 600 frames each
+    py scripts/benchmark.py --scenes play-20 play-60 --frames 2000
+    py scripts/benchmark.py --scenes menu --profile 25
+    py scripts/benchmark.py --repeat 5               # best of 5: steadier on a busy machine
 """
 
 from __future__ import annotations
 
 import argparse
+import cProfile
+import io
 import os
+import pstats
 import statistics
 import sys
 import time
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 # Always headless and silent: no window, no sound card.
@@ -28,8 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pygame  # noqa: E402
 
-from maze_rescue.app import App  # noqa: E402
+from maze_rescue.app import App, Scene  # noqa: E402
 from maze_rescue.config import Settings  # noqa: E402
+
+DT = 1 / 60
+POWER_EVERY = 80  # frames between power triggers (the animation lasts ~78 frames)
 
 
 class _Keys:
@@ -63,100 +77,146 @@ def surface_bytes(obj: object, seen: set[int] | None = None, depth: int = 0) -> 
     return 0
 
 
-def bench(size: int, frames: int) -> dict[str, float]:
+# ------------------------------------------------------------------- scenes
+def _menu(app: App) -> tuple[Scene, Callable[[int], None]]:
+    from maze_rescue.scenes.menu import MenuScene
+
+    return MenuScene(app), lambda i: None
+
+
+def _options(app: App) -> tuple[Scene, Callable[[int], None]]:
+    from maze_rescue.scenes.options import OptionsScene
+
+    scene = OptionsScene(app)
+
+    def step(i: int) -> None:  # walk the focus up and down the rows like a player browsing
+        if i % 30 == 0:
+            key = pygame.K_DOWN if (i // 210) % 2 == 0 else pygame.K_UP
+            scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""))
+
+    return scene, step
+
+
+def _pause(app: App) -> tuple[Scene, Callable[[int], None]]:
     from maze_rescue.scenes.play import PlayScene
 
-    app = App(Settings(rows=size, cols=size, kids=10, music=False, bomb_time=10_000))
-    t0 = time.perf_counter()
+    app.settings = Settings(rows=20, cols=20, kids=4, music=False)
     scene = PlayScene(app, seed=42)
+    scene.pause()
+    return scene, lambda i: None
+
+
+def _results(app: App) -> tuple[Scene, Callable[[int], None]]:
+    from maze_rescue.scenes.results import ResultsScene
+
+    scene = ResultsScene(app, won=True, seconds=41.5, rescued=10, total=10, size=(20, 20), time_limit=90)
+    return scene, lambda i: None
+
+
+def _play(size: int) -> Callable[[App], tuple[Scene, Callable[[int], None]]]:
+    def make(app: App) -> tuple[Scene, Callable[[int], None]]:
+        from maze_rescue.scenes.play import PlayScene
+
+        app.settings = Settings(rows=size, cols=size, kids=10, music=False, bomb_time=10_000)
+        scene = PlayScene(app, seed=42)
+        keys = [k for k, solver in scene.keymap.items() if pygame.K_1 <= k <= pygame.K_9 and solver]
+
+        def step(i: int) -> None:
+            pressed = _Keys(_PATTERN[(i // 40) % len(_PATTERN)])
+            pygame.key.get_pressed = lambda: pressed
+            if i % POWER_EVERY == 0:  # a different power each time, so it always animates
+                key = keys[(i // POWER_EVERY) % len(keys)]
+                scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""))
+
+        return scene, step
+
+    return make
+
+
+SCENES: dict[str, Callable[[App], tuple[Scene, Callable[[int], None]]]] = {
+    "menu": _menu,
+    "options": _options,
+    "play-20": _play(20),
+    "play-60": _play(60),
+    "pause": _pause,
+    "results": _results,
+}
+
+
+def bench(name: str, frames: int, profile: int = 0) -> dict[str, object]:
+    app = App(Settings(music=False))
+    t0 = time.perf_counter()
+    scene, step = SCENES[name](app)
     build = time.perf_counter() - t0
     app.switch(scene)
     app._apply_switch()
-    scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_q, mod=0, unicode="q"))
 
     real_get_pressed = pygame.key.get_pressed
+    profiler = cProfile.Profile() if profile else None
     times: list[float] = []
     try:
         for i in range(frames):
-            keys = _Keys(_PATTERN[(i // 40) % len(_PATTERN)])
-            pygame.key.get_pressed = lambda keys=keys: keys
+            step(i)
+            if profiler:
+                profiler.enable()
             t = time.perf_counter()
-            scene.update(1 / 60)
+            scene.update(DT)
             scene.draw(app.screen)
             times.append(time.perf_counter() - t)
+            if profiler:
+                profiler.disable()
             app._apply_switch()
-            if app.scene is not scene:  # round ended early (all kids rescued): restart the clock
+            if app.scene is not scene:  # round ended early (all kids rescued)
                 break
     finally:
         pygame.key.get_pressed = real_get_pressed
-    mem = surface_bytes(scene.level)
+    level = getattr(scene, "level", None)
+    mem = surface_bytes(level) if level is not None else 0
     pygame.quit()
     times.sort()
+    report = ""
+    if profiler:
+        out = io.StringIO()
+        pstats.Stats(profiler, stream=out).sort_stats("tottime").print_stats(profile)
+        report = out.getvalue()
     return {
-        "size": size,
+        "scene": name,
         "frames": len(times),
         "build_ms": build * 1000,
         "avg_ms": statistics.fmean(times) * 1000,
+        "median_ms": statistics.median(times) * 1000,
         "p95_ms": times[int(len(times) * 0.95) - 1] * 1000,
         "level_mb": mem / 2**20,
+        "profile": report,
     }
-
-
-def bench_screens(frames: int) -> list[tuple[str, float, float]]:
-    """Average and p95 frame time (ms) of each non-gameplay screen, input idle."""
-    from maze_rescue.scenes.menu import MenuScene
-    from maze_rescue.scenes.options import OptionsScene
-    from maze_rescue.scenes.play import PlayScene
-    from maze_rescue.scenes.results import ResultsScene
-
-    app = App(Settings(rows=20, cols=20, kids=4, music=False))
-
-    def paused() -> PlayScene:
-        scene = PlayScene(app, seed=42)
-        scene.pause()
-        return scene
-
-    factories = {
-        "menu": lambda: MenuScene(app),
-        "options": lambda: OptionsScene(app),
-        "pause": paused,
-        "results": lambda: ResultsScene(app, won=True, seconds=30, rescued=4, total=4, size=(20, 20), time_limit=80),
-    }
-    rows = []
-    for name, make in factories.items():
-        scene = make()
-        app.switch(scene)
-        app._apply_switch()
-        times = []
-        for _ in range(frames):
-            t = time.perf_counter()
-            scene.update(1 / 60)
-            scene.draw(app.screen)
-            times.append(time.perf_counter() - t)
-        times = sorted(times[10:])  # skip the first frames, which fill the render caches
-        rows.append((name, statistics.fmean(times) * 1000, times[int(len(times) * 0.95) - 1] * 1000))
-    pygame.quit()
-    return rows
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--frames", type=int, default=600)
-    parser.add_argument("--sizes", type=int, nargs="+", default=[20, 60])
-    parser.add_argument("--no-screens", action="store_true", help="only benchmark gameplay")
+    parser.add_argument("--scenes", nargs="+", default=list(SCENES), choices=list(SCENES))
+    parser.add_argument("--profile", type=int, default=0, metavar="N", help="print the top N cProfile rows per scene")
+    parser.add_argument("--repeat", type=int, default=1, help="run each scene N times and keep the fastest run")
     args = parser.parse_args()
 
-    print(f"{'maze':>7} {'frames':>7} {'build ms':>9} {'avg ms':>8} {'p95 ms':>8} {'max FPS':>8} {'level MB':>9}")
-    for size in args.sizes:
-        r = bench(size, args.frames)
+    rows = []
+    for _ in range(args.repeat):  # interleave scenes so background load hits them all alike
+        for i, name in enumerate(args.scenes):
+            r = bench(name, args.frames, args.profile)
+            if len(rows) <= i:
+                rows.append(r)
+            elif r["avg_ms"] < rows[i]["avg_ms"]:
+                rows[i] = r
+    header = f"{'scene':>8} {'frames':>7} {'build ms':>9} {'avg ms':>8} {'median':>8} {'p95 ms':>8} {'max FPS':>8}"
+    print(header + f" {'level MB':>9}")
+    for r in rows:
         print(
-            f"{size:>3}x{size:<3} {r['frames']:>7} {r['build_ms']:>9.1f} {r['avg_ms']:>8.2f} "
+            f"{r['scene']:>8} {r['frames']:>7} {r['build_ms']:>9.1f} {r['avg_ms']:>8.2f} {r['median_ms']:>8.2f} "
             f"{r['p95_ms']:>8.2f} {1000 / r['avg_ms']:>8.0f} {r['level_mb']:>9.1f}"
         )
-    if not args.no_screens:
-        print(f"\n{'screen':>7} {'avg ms':>8} {'p95 ms':>8} {'max FPS':>8}")
-        for name, avg, p95 in bench_screens(args.frames):
-            print(f"{name:>7} {avg:>8.2f} {p95:>8.2f} {1000 / avg:>8.0f}")
+    for r in rows:
+        if r["profile"]:
+            print(f"\n===== {r['scene']} =====\n{r['profile']}")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,20 @@
 """Asset loading with caching.
 
 Paths are resolved relative to this package, so the game works no matter
-which directory it is launched from. Every image/sound/font is loaded from
-disk at most once.
+which directory it is launched from. Every image/font is loaded from
+disk at most once; sounds go through :mod:`maze_rescue.audio`.
 """
 
 from __future__ import annotations
 
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pygame
+
+if TYPE_CHECKING:
+    from maze_rescue.audio import Sfx
 
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
 FONT_FILE = ASSET_DIR / "Font" / "Righteous-Regular.ttf"
@@ -36,28 +40,17 @@ def font(size: int) -> pygame.font.Font:
     return pygame.font.Font(str(FONT_FILE), size)
 
 
-class _SilentSound:
-    """Stand-in used when audio is unavailable (CI, headless, some browsers)."""
+def sound(name: str, volume: float = 1.0) -> Sfx:
+    """A sound effect from ``assets/Sounds`` with ``.play()`` / ``.stop()`` (see :mod:`maze_rescue.audio`)."""
+    from maze_rescue import audio
 
-    def play(self, *args: object, **kwargs: object) -> None: ...
-    def stop(self) -> None: ...
-    def set_volume(self, *args: object) -> None: ...
-
-
-@cache
-def sound(name: str, volume: float = 1.0) -> pygame.mixer.Sound | _SilentSound:
-    if not pygame.mixer.get_init():
-        return _SilentSound()
-    try:
-        snd = pygame.mixer.Sound(path("Sounds", name))
-    except (pygame.error, FileNotFoundError):
-        return _SilentSound()
-    snd.set_volume(volume)
-    return snd
+    return audio.sfx(name, volume)
 
 
 def clear_cache() -> None:
     """Forget loaded assets (needed if pygame is re-initialised, e.g. between tests)."""
     image.cache_clear()
     font.cache_clear()
-    sound.cache_clear()
+    from maze_rescue import audio
+
+    audio.clear_cache()

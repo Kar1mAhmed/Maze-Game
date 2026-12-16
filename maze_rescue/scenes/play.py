@@ -6,7 +6,7 @@ import random
 
 import pygame
 
-from maze_rescue import assets
+from maze_rescue import assets, audio
 from maze_rescue.app import App, Scene
 from maze_rescue.config import WINDOW_SIZE
 from maze_rescue.game.level import Level
@@ -74,27 +74,21 @@ class PlayScene(Scene):
         return max(0.0, self.time_limit - self.elapsed)
 
     def on_enter(self) -> None:
-        self.app.play_music("background.ogg", 0.05)
+        self.app.play_music(audio.GAME_MUSIC)
 
     def on_exit(self) -> None:
         self.warning.stop()
-        if pygame.mixer.get_init():
-            pygame.mixer.unpause()  # don't leave channels paused (and held) after leaving from the pause menu
-            pygame.mixer.music.unpause()
+        audio.resume_all()  # don't leave audio paused (and held) after leaving from the pause menu
 
     # ------------------------------------------------------------------ control
     def pause(self) -> None:
         self.paused = True
         self.pause_menu.set_focus(0)
-        if pygame.mixer.get_init():
-            pygame.mixer.pause()
-            pygame.mixer.music.pause()
+        audio.pause_all()
 
     def resume(self) -> None:
         self.paused = False
-        if pygame.mixer.get_init():
-            pygame.mixer.unpause()
-            pygame.mixer.music.unpause()
+        audio.resume_all()
 
     def restart(self) -> None:
         self.resume()
