@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pygame  # noqa: F401  # pygbag decides which WebAssembly packages to ship from main.py's imports
+
 from maze_rescue.app import App
 
 

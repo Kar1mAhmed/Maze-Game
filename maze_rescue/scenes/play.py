@@ -40,7 +40,7 @@ class PlayScene(Scene):
         self.time_limit = app.settings.level_time()
         self.elapsed = 0.0
         self.clock = 0.0
-        self.warning = assets.sound("Last_beb.wav", 0.15)
+        self.warning = assets.sound("Last_beb.ogg", 0.15)
         self.warned = False
         self.view = pygame.Rect(0, HUD_HEIGHT, WINDOW_SIZE[0], WINDOW_SIZE[1] - HUD_HEIGHT)
         self.slots = power_slots()
@@ -73,7 +73,7 @@ class PlayScene(Scene):
         return max(0.0, self.time_limit - self.elapsed)
 
     def on_enter(self) -> None:
-        self.app.play_music("background.wav", 0.05)
+        self.app.play_music("background.ogg", 0.05)
 
     def on_exit(self) -> None:
         self.warning.stop()
