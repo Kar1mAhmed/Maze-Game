@@ -162,9 +162,9 @@ flowchart LR
 @register_solver("bfs", "Breadth-First Search", optimal=True)
 def bfs(maze: Maze, start: Cell, goals: frozenset[Cell]) -> Iterator[Step]:
     ...
-    yield steps.frontier(*new_cells)   # cells entered the queue
-    yield steps.visit(cell)            # cell expanded
-    yield steps.path(route)            # final answer
+    yield steps.frontier(*new_cells)  # cells entered the queue
+    yield steps.visit(cell)  # cell expanded
+    yield steps.path(route)  # final answer
 ```
 
 - The **game** runs a solver to completion in under a millisecond, or replays its events as an animation.
