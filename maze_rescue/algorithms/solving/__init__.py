@@ -3,6 +3,7 @@
 from maze_rescue.algorithms.solving import (  # noqa: F401
     astar,
     bfs,
+    bidirectional,
     dfs,
     dijkstra,
     greedy,
