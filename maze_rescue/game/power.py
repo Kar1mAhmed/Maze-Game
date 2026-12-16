@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import pygame
 
@@ -22,6 +23,9 @@ from maze_rescue.algorithms import SOLVERS
 from maze_rescue.core.maze import Cell, Maze
 from maze_rescue.core.steps import StepKind
 from maze_rescue.ui import theme
+
+if TYPE_CHECKING:
+    from maze_rescue.game.level import Level
 
 EXPLORE_TIME = 0.55
 PATH_TIME = 0.3
@@ -130,14 +134,16 @@ class Power:
         return f"{self.name} {text}" if with_name else text
 
     # ----------------------------------------------------------------- drawing
-    def draw(self, surface: pygame.Surface, level, offset: tuple[int, int], view: pygame.Rect) -> None:
+    def draw(self, surface: pygame.Surface, level: Level, offset: tuple[int, int], view: pygame.Rect) -> None:
         """Draw onto ``surface``; ``level`` supplies geometry, ``offset`` is the camera position."""
         if self.explore_alpha > 0:
             self._draw_exploration(surface, level, offset, view)
-        if self.path_progress > 0:
+        if self.path and self.path_progress > 0:  # a solver may find no route at all
             self._draw_path(surface, level, offset, view)
 
-    def _draw_exploration(self, surface: pygame.Surface, level, offset: tuple[int, int], view: pygame.Rect) -> None:
+    def _draw_exploration(
+        self, surface: pygame.Surface, level: Level, offset: tuple[int, int], view: pygame.Rect
+    ) -> None:
         fade = self.explore_alpha
         t = self.t
         blits = []
@@ -159,7 +165,7 @@ class Power:
                     blits.append((tile, level.cell_rect(cell).move(offset).topleft))
         surface.fblits(blits)
 
-    def _draw_path(self, surface: pygame.Surface, level, offset: tuple[int, int], view: pygame.Rect) -> None:
+    def _draw_path(self, surface: pygame.Surface, level: Level, offset: tuple[int, int], view: pygame.Rect) -> None:
         if not self._segments:
             self._segments = _segment(self.path, level)
         visible_pts = round(len(self.path) * self.path_progress)
@@ -184,10 +190,14 @@ class Power:
             pygame.draw.circle(surface, color, (gx + ox, gy + oy), 22 + round(4 * pulse), width=3)
 
 
-def _segment(path: tuple[Cell, ...], level, size: int = 24) -> list[tuple[pygame.Rect, int, list[tuple[int, int]]]]:
+def _segment(
+    path: tuple[Cell, ...], level: Level, size: int = 24
+) -> list[tuple[pygame.Rect, int, list[tuple[int, int]]]]:
     """Split the path into chunks with bounding boxes so off-screen parts are skipped cheaply."""
     pts = [level.cell_center(c) for c in path]
-    out = []
+    out: list[tuple[pygame.Rect, int, list[tuple[int, int]]]] = []
+    if not pts:
+        return out
     for i in range(0, max(len(pts) - 1, 1), size):
         chunk = pts[i : i + size + 1]
         xs, ys = [p[0] for p in chunk], [p[1] for p in chunk]
