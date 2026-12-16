@@ -12,7 +12,7 @@ from maze_rescue.config import WALL
 if TYPE_CHECKING:
     from maze_rescue.game.level import Level
 
-SPRITE_SIZE = 42
+SPRITE_SIZE = 48  # 2x the 24 px source art keeps the pixels square
 HITBOX_SIZE = 34
 SPEED = 300  # pixels per second
 MAX_SUBSTEP = WALL - 1  # never move further than a wall is thick in one go (no tunnelling)
@@ -74,5 +74,9 @@ class Player:
                 self.pos.y = self.hitbox.centery
 
     def draw(self, surface: pygame.Surface, offset: pygame.Vector2) -> None:
+        cx, cy = self.hitbox.centerx + int(offset.x), self.hitbox.centery + int(offset.y)
+        shadow = pygame.Rect(0, 0, 30, 8)
+        shadow.center = (cx, cy + SPRITE_SIZE // 2 - 2)
+        pygame.draw.ellipse(surface, (20, 21, 36), shadow)
         img = assets.image(FACING_IMAGES[self.facing], (SPRITE_SIZE, SPRITE_SIZE))
-        surface.blit(img, img.get_rect(center=self.hitbox.center + offset))
+        surface.blit(img, img.get_rect(center=(cx, cy)))
