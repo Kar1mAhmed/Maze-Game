@@ -21,8 +21,8 @@
 ## ✨ Highlights
 
 - **Game:** guide the hero through a randomly generated maze and rescue every kid before the bomb goes off. When you're stuck, use an algorithm "power" to animate a search and reveal the route to the nearest kid.
-- **Algorithm Lab:** watch **10 maze generators** build mazes step by step, then race up to **4 path-finding algorithms** side by side on the same maze, with live stats (cells visited, frontier size, path length and cost).
-- **Weighted terrain:** add random cell costs and watch Dijkstra and A\* find the *cheapest* path while BFS only finds the *shortest*. In the screenshot below, BFS's route costs 395 against 208 for Dijkstra and A\*.
+- **Algorithm Lab:** a guided, self-explaining visualizer. Watch one of **10 maze generators** build a maze, then race up to **4 path-finding algorithms** side by side on it. It ends with honest awards (*shortest path* vs *fewest cells explored*) and a one-sentence summary of who did best and why.
+- **Mud terrain:** make some cells cost more and watch Dijkstra and A\* find the *cheapest* path while BFS only finds the *shortest*. In the screenshot below, BFS's route costs 145 against 119 for Dijkstra and A\*.
 - **Runs in the browser:** the same code is compiled to WebAssembly with [pygbag](https://github.com/pygame-web/pygbag) and hosted on GitHub Pages.
 - **Engineered properly:** pure-Python core with no pygame dependency, one event-stream interface shared by every algorithm, ~350 tests, and CI on Linux, Windows and macOS.
 
@@ -71,18 +71,18 @@ ruff check . && ruff format --check .
 | Pause (resume / restart / menu) | `P` / `Esc` |
 | Minimap · FPS counter | `M` · `F3` |
 
-**Algorithm Lab**
+**Algorithm Lab**: it plays the whole story on its own (① build a maze → ② race the algorithms → ③ compare results), with a plain-English caption explaining each step. One big button always shows the next action.
 
 | Action | Keys |
 |---|---|
-| Play / pause · single step · skip phase | `Space` · `→` or `.` · `Enter` |
-| Speed (1 to 1000 steps/s, or instant) | `-` / `+` or the slider |
-| New maze · reset | `N` · `R` |
-| Generator · maze size | `G` / `Shift+G` · `S` / `Shift+S` |
-| Loops · weighted terrain | `L` · `W` |
-| Add or remove a solver from the race (up to 4) | `1`–`7` |
-| Set start / goal | left / right click on a maze |
-| Show results · back to menu | `T` · `Esc` |
+| Next step (the big blue button) · play / pause · one tick | `Enter` · `Space` · `→` |
+| Slower / faster | `-` / `+` (or Slow · Normal · Fast · Max) |
+| New maze · race again on the same maze | `N` · `R` |
+| Maze builder · maze size | `G` / `Shift+G` · `S` |
+| Loops (extra routes) · mud (some cells cost more) | `L` · `M` |
+| Add or remove a racer (up to 4) | `1`–`9` |
+| Move START / GOAL | left / right click on a maze |
+| Help · back to menu | `?` · `Esc` |
 
 Every Lab control is also clickable in the side panel.
 
