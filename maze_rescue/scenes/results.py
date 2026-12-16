@@ -13,9 +13,20 @@ from maze_rescue.ui.widgets import Button, ButtonList
 STAR_DELAY = 0.25  # seconds between stars popping in
 
 
-def score(rescued: int, seconds: float, size: tuple[int, int]) -> float:
+BASE_AREA = 12 * 16  # the default maze size scores 1000 for a full rescue with no time bonus
+
+
+def score(
+    *, rescued: int, total: int, seconds: float, size: tuple[int, int], time_limit: float | None, won: bool
+) -> float:
+    """Share of kids rescued, scaled by maze size; a win adds a bonus for unused bomb time (up to 2x)."""
+    if total <= 0:
+        return 0.0
     rows, cols = size
-    return rescued * rows * cols / max(seconds, 1.0) + rows + cols
+    value = 1000 * (rescued / total) * ((rows * cols) / BASE_AREA) ** 0.5
+    if won and time_limit:
+        value *= 1 + max(0.0, 1 - seconds / time_limit)
+    return value
 
 
 def stars(won: bool, seconds: float, time_limit: float | None) -> int:
@@ -46,11 +57,12 @@ class ResultsScene(Scene):
 
         self.won = won
         self.t = 0.0
-        self.score = score(rescued, seconds, size)
+        self.score = score(rescued=rescued, total=total, seconds=seconds, size=size, time_limit=time_limit, won=won)
         self.stars = stars(won, seconds, time_limit)
-        previous = getattr(app, "best_score", 0.0)
-        self.new_best = self.score > previous and rescued > 0
-        self.best = max(previous, self.score)
+        previous = app.best_score
+        # Only a win can set the session best, so a "Time's up" screen never shows a new record.
+        self.new_best = won and self.score > previous
+        self.best = max(previous, self.score) if won else previous
         app.best_score = self.best
         self.stats = [
             ("Time", f"{seconds:.1f}s" + (f" / {time_limit:.0f}s" if time_limit else "")),

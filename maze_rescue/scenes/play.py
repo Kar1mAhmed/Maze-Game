@@ -20,7 +20,6 @@ WARNING_SECONDS = 7
 
 # Letter aliases kept from the original game.
 ALIAS_KEYS = {pygame.K_q: "bfs", pygame.K_e: "dfs"}
-POWER_KEYS = ALIAS_KEYS  # backwards-compatible name
 
 
 def power_keymap() -> dict[int, str]:
@@ -77,19 +76,23 @@ class PlayScene(Scene):
 
     def on_exit(self) -> None:
         self.warning.stop()
+        if pygame.mixer.get_init():
+            pygame.mixer.unpause()  # don't leave channels paused (and held) after leaving from the pause menu
+            pygame.mixer.music.unpause()
 
     # ------------------------------------------------------------------ control
     def pause(self) -> None:
         self.paused = True
-        self.pause_menu.focus = 0
-        self.pause_menu._sync()
+        self.pause_menu.set_focus(0)
         if pygame.mixer.get_init():
             pygame.mixer.pause()
+            pygame.mixer.music.pause()
 
     def resume(self) -> None:
         self.paused = False
         if pygame.mixer.get_init():
             pygame.mixer.unpause()
+            pygame.mixer.music.unpause()
 
     def restart(self) -> None:
         self.resume()

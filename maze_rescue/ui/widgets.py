@@ -130,6 +130,10 @@ class ButtonList:
         self.focus = focus
         self._sync()
 
+    def set_focus(self, index: int | None) -> None:
+        self.focus = index
+        self._sync()
+
     def _sync(self) -> None:
         for i, b in enumerate(self.buttons):
             b.focused = i == self.focus
