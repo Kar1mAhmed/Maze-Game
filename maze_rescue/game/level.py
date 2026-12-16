@@ -63,6 +63,7 @@ class Level:
 
         self.player = Player(self.cell_center(self.start))
         self.overlay: Power | None = None
+        self.rescue_sound = assets.sound("kid_sound.ogg", 0.6)  # loaded (web: fetched) now, not on first rescue
 
     # ----------------------------------------------------------------- geometry
     def cell_rect(self, cell: Cell) -> pygame.Rect:
@@ -178,7 +179,7 @@ class Level:
             if hitbox.colliderect(kid_rect):
                 del self.kids[cell]
                 self.rescued += 1
-                assets.sound("kid_sound.ogg", 0.6).play()
+                self.rescue_sound.play()
                 self.clear_overlay()
                 return True
         return False

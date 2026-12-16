@@ -11,7 +11,7 @@ import contextlib
 
 import pygame
 
-from maze_rescue import assets
+from maze_rescue import assets, audio
 from maze_rescue.config import FPS, IS_WEB, WINDOW_SIZE, Settings
 from maze_rescue.ui import theme
 
@@ -46,11 +46,16 @@ def _refit_web_canvas() -> None:
 
 class App:
     def __init__(self, settings: Settings | None = None) -> None:
-        pygame.init()
+        if IS_WEB:
+            # Not pygame.init(): that would also open SDL's mixer, which decodes and mixes on the
+            # main thread every frame. The browser plays our audio instead (see audio.py).
+            pygame.display.init()
+            pygame.font.init()
+        else:
+            pygame.init()
         assets.clear_cache()
         theme.clear_cache()
-        with contextlib.suppress(pygame.error):  # no audio device: sounds become no-ops
-            pygame.mixer.init()
+        audio.init()
         with contextlib.suppress(pygame.error, FileNotFoundError):
             pygame.display.set_icon(pygame.image.load(assets.path("Images", "hero.png")))
         # In the browser pygbag scales the canvas (and mouse coordinates) itself; SCALED breaks mouse input there.
@@ -85,19 +90,13 @@ class App:
         self.running = False
 
     # -- music ----------------------------------------------------------------
-    def play_music(self, name: str = "menu_theme.ogg", volume: float = 0.2) -> None:
-        if not (self.settings.music and pygame.mixer.get_init()):
-            return
-        try:
-            pygame.mixer.music.load(assets.path("Sounds", name))
-            pygame.mixer.music.set_volume(volume)
-            pygame.mixer.music.play(-1)
-        except pygame.error:
-            pass
+    def play_music(self, name: str = audio.MENU_THEME, volume: float | None = None) -> None:
+        """Loop a music track, unless music is off in the options. ``volume=None``: the track's usual level."""
+        if self.settings.music:
+            audio.play_music(name, volume)
 
     def stop_music(self) -> None:
-        if pygame.mixer.get_init():
-            pygame.mixer.music.stop()
+        audio.stop_music()
 
     def draw_fps(self, surface: pygame.Surface) -> None:
         theme.draw_text(

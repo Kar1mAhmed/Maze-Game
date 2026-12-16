@@ -38,6 +38,12 @@ jobs:
           cp -r main.py maze_rescue web/maze-rescue/
           find web -name __pycache__ -prune -exec rm -rf {} +
           python -m pygbag --build --title "Maze Rescue" web/maze-rescue
+      # The browser plays music/effects itself (maze_rescue/audio.py) and can't read files inside
+      # pygbag's bundle by URL, so serve the OGGs next to index.html as sounds/<name>.
+      - name: Publish sounds for the browser audio backend
+        run: |
+          mkdir -p web/maze-rescue/build/web/sounds
+          cp maze_rescue/assets/Sounds/*.ogg web/maze-rescue/build/web/sounds/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/maze-rescue/build/web
