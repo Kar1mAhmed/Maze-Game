@@ -12,7 +12,7 @@ import contextlib
 import pygame
 
 from maze_rescue import assets
-from maze_rescue.config import FPS, WINDOW_SIZE, Settings
+from maze_rescue.config import FPS, IS_WEB, WINDOW_SIZE, Settings
 from maze_rescue.ui import theme
 
 
@@ -38,7 +38,8 @@ class App:
             pygame.mixer.init()
         with contextlib.suppress(pygame.error, FileNotFoundError):
             pygame.display.set_icon(pygame.image.load(assets.path("Images", "hero.png")))
-        flags = pygame.SCALED | pygame.RESIZABLE
+        # In the browser pygbag scales the canvas (and mouse coordinates) itself; SCALED breaks mouse input there.
+        flags = 0 if IS_WEB else pygame.SCALED | pygame.RESIZABLE
         self.screen = pygame.display.set_mode(WINDOW_SIZE, flags)
         pygame.display.set_caption("Maze Rescue")
         self.clock = pygame.time.Clock()
@@ -67,7 +68,7 @@ class App:
         self.running = False
 
     # -- music ----------------------------------------------------------------
-    def play_music(self, name: str = "StrangerThings.wav", volume: float = 0.2) -> None:
+    def play_music(self, name: str = "menu_theme.ogg", volume: float = 0.2) -> None:
         if not (self.settings.music and pygame.mixer.get_init()):
             return
         try:

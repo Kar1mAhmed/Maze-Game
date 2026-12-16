@@ -6,7 +6,7 @@ import pygame
 
 from maze_rescue import __version__, assets
 from maze_rescue.app import App, Scene
-from maze_rescue.config import WINDOW_SIZE
+from maze_rescue.config import IS_WEB, WINDOW_SIZE
 from maze_rescue.ui import theme
 from maze_rescue.ui.widgets import Button, ButtonList
 
@@ -51,8 +51,9 @@ class MenuScene(Scene):
             Button("Play", (cx, 330), lambda _: app.switch(PlayScene(app)), hover=theme.SUCCESS, **kw),
             Button("Algorithm Lab", (cx, 412), lambda _: app.switch(LabScene(app)), hover=theme.ACCENT, **kw),
             Button("Options", (cx, 494), lambda _: app.switch(OptionsScene(app)), hover=theme.ACCENT_2, **kw),
-            Button("Quit", (cx, 576), lambda _: app.quit(), hover=theme.DANGER, **kw),
         ]
+        if not IS_WEB:  # a browser tab can't be quit from inside the page
+            self.buttons.append(Button("Quit", (cx, 576), lambda _: app.quit(), hover=theme.DANGER, **kw))
         self.menu = ButtonList(self.buttons, focus=0)
         self._centers = [b.center for b in self.buttons]
 
@@ -82,8 +83,8 @@ class MenuScene(Scene):
             center=(cx, 200 - slide // 2),
         )
 
-        card = pygame.Rect(0, 0, 420, 352)
-        card.center = (cx, 453 + slide)
+        card = pygame.Rect(0, 0, 420, 352 - (4 - len(self.buttons)) * 82)
+        card.midtop = (cx, 277 + slide)
         theme.draw_panel(surface, card)
         for b, (bx, by) in zip(self.buttons, self._centers, strict=True):
             b.center = (bx, by + slide)

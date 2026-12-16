@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
+
+IS_WEB = sys.platform == "emscripten"
+"""Running in the browser (pygbag / WebAssembly)."""
 
 WINDOW_SIZE = (1280, 720)
 FPS = 60

@@ -178,7 +178,7 @@ class Level:
             if hitbox.colliderect(kid_rect):
                 del self.kids[cell]
                 self.rescued += 1
-                assets.sound("kid_sound.wav", 0.6).play()
+                assets.sound("kid_sound.ogg", 0.6).play()
                 self.clear_overlay()
                 return True
         return False
