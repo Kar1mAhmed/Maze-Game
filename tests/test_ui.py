@@ -320,3 +320,135 @@ def test_menu_keyboard_navigation(app):
 def test_fps_overlay_draws(app):
     app.show_fps = True
     app.draw_fps(app.screen)
+
+
+# ------------------------------------------------------- HUD keeps the maze visible
+def _view_pixels(surface, view, holes=()):
+    """Bytes of ``view`` on ``surface`` with the ``holes`` rects blanked out."""
+    copy = surface.subsurface(view).copy()
+    for hole in holes:
+        copy.fill((0, 0, 0), hole.move(-view.x, -view.y))
+    return pygame.image.tobytes(copy, "RGB")
+
+
+def test_hud_bars_frame_the_maze_view_without_overlap(app):
+    from maze_rescue.config import WINDOW_SIZE
+    from maze_rescue.scenes.play import PlayScene
+    from maze_rescue.ui import hud
+
+    scene = enter(app, PlayScene(app, seed=1))
+    top = pygame.Rect(0, 0, WINDOW_SIZE[0], hud.HUD_HEIGHT)
+    bottom = hud.bottom_bar_rect(WINDOW_SIZE)
+    assert not scene.view.colliderect(top) and not scene.view.colliderect(bottom)
+    assert scene.view.top == top.bottom and scene.view.bottom == bottom.top
+    assert scene.view.w == WINDOW_SIZE[0]
+
+    # The level itself never paints outside the view (so nothing hides under the bars).
+    magenta = (255, 0, 255)
+    app.screen.fill(magenta)
+    scene.level.draw(app.screen, scene.view)
+    for y in (top.top, top.bottom - 1, bottom.top, bottom.bottom - 1):
+        for x in range(0, WINDOW_SIZE[0], 97):
+            assert tuple(app.screen.get_at((x, y)))[:3] == magenta
+
+
+@pytest.mark.parametrize("power", [None, pygame.K_3])
+def test_only_the_minimap_draws_over_the_maze(app, power):
+    from maze_rescue.config import WINDOW_SIZE
+    from maze_rescue.scenes.play import PlayScene
+
+    app.settings.rows = app.settings.cols = 20
+    scene = enter(app, PlayScene(app, seed=4))
+    if power is not None:
+        scene.handle_event(key(power))
+    for _ in range(20):
+        scene.update(1 / 60)
+    scene.draw(app.screen)
+    full = app.screen.copy()
+    app.screen.fill((0, 0, 0))
+    scene.level.draw(app.screen, scene.view)
+    minimap = scene.minimap.rect((scene.view.right - 16, scene.view.top + 16))
+    assert minimap.w <= 160 and minimap.h <= 160
+    assert _view_pixels(full, scene.view, [minimap]) == _view_pixels(app.screen, scene.view, [minimap])
+
+    scene.handle_event(key(pygame.K_m))  # minimap off: the whole view is pure maze
+    scene.draw(app.screen)
+    full = app.screen.copy()
+    scene.level.draw(app.screen, scene.view)
+    assert _view_pixels(full, scene.view) == _view_pixels(app.screen, scene.view)
+    assert WINDOW_SIZE[1] - scene.view.bottom <= 48  # the bottom bar stays slim
+
+
+def test_minimap_is_translucent_and_fades_under_the_hero(app):
+    from maze_rescue.game import minimap as minimap_mod
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=1))
+    mm = scene.minimap
+    assert minimap_mod.ALPHA < 255 and minimap_mod.FADED_ALPHA < minimap_mod.ALPHA
+    topright = (scene.view.right - 16, scene.view.top + 16)
+    mm.draw(app.screen, topright, scene.view)
+    assert mm._panels and all(p.get_alpha() < 255 for p in mm._panels.values())
+    # Walk the hero (in screen space) under the minimap: it fades out.
+    cam = scene.level.camera_offset(scene.view)
+    target = mm.rect(topright).center
+    scene.level.player.hitbox.center = (target[0] - cam.x, target[1] - cam.y)
+    mm.draw(app.screen, topright, scene.view)
+    assert minimap_mod.FADED_ALPHA in mm._panels
+
+
+def test_pause_renders_the_frozen_game_once(app):
+    from maze_rescue.scenes.play import PlayScene
+
+    scene = enter(app, PlayScene(app, seed=1))
+    scene.handle_event(key(pygame.K_p))
+    scene.draw(app.screen)
+    frozen = scene._frozen
+    assert frozen is not None
+    scene.draw(app.screen)
+    assert scene._frozen is frozen
+    scene.handle_event(key(pygame.K_p))
+    scene.draw(app.screen)
+    assert scene._frozen is None
+
+
+# ------------------------------------------------------------------ title screen
+@pytest.mark.parametrize("web", [False, True])
+def test_menu_layout_is_balanced_with_and_without_quit(app, monkeypatch, web):
+    from maze_rescue.config import WINDOW_SIZE
+    from maze_rescue.scenes import menu
+
+    monkeypatch.setattr(menu, "IS_WEB", web)
+    scene = enter(app, menu.MenuScene(app))
+    for _ in range(40):  # let the entrance animation finish
+        scene.update(1 / 60)
+    scene.draw(app.screen)
+    labels = [b.text for b in scene.buttons]
+    assert labels[:3] == ["Play", "Algorithm Lab", "Options"]
+    assert ("Quit" in labels) is not web
+    rects = [b.rect for b in scene.buttons]
+    group = rects[0].unionall(rects[1:])
+    assert abs(group.centerx - WINDOW_SIZE[0] // 2) <= 2
+    assert rects[0].w > max(r.w for r in rects[1:]), "Play is the primary, widest action"
+    for i, a in enumerate(rects):
+        assert not a.colliderect(scene.howto_rect)
+        for b in rects[i + 1 :]:
+            assert not a.colliderect(b)
+    # The button group sits in the middle of the free space above the how-to card.
+    above, below = group.top - menu.CONTENT_TOP, scene.howto_rect.top - group.bottom
+    assert abs(above - below) <= 4
+
+
+def test_backdrop_drift_keeps_the_window_covered():
+    from maze_rescue.config import WINDOW_SIZE
+    from maze_rescue.ui import backdrop
+
+    pygame.init()
+    try:
+        w, h = backdrop.maze_layer().get_size()
+        for t in range(0, 600, 7):
+            x, y = backdrop.offset(t)
+            assert x <= 0 and y <= 0 and x + w >= WINDOW_SIZE[0] and y + h >= WINDOW_SIZE[1]
+        assert len(backdrop.trace_points()) > 10
+    finally:
+        pygame.quit()

@@ -33,6 +33,10 @@ DANGER = (255, 0, 110)
 SUCCESS = (56, 176, 0)
 WARNING = (255, 190, 11)
 GOLD = (255, 200, 60)
+PRIMARY = ACCENT
+"""Fill of the one main action on a screen (Play, Resume, Play again)."""
+INK = (8, 9, 18)
+"""Near-black used for drop shadows and dimming veils."""
 
 # Colours used when visualising search algorithms.
 FRONTIER = (255, 190, 11)
@@ -185,10 +189,35 @@ def cached_surface(func):
 def clear_cache() -> None:
     """Forget cached renders (call after pygame is re-initialised)."""
     text_surface.cache_clear()
+    tracked_text.cache_clear()
     _panel_surface.cache_clear()
     veil.cache_clear()
     for cache in _CACHES:
         cache.cache_clear()
+
+
+@lru_cache(maxsize=64)
+def tracked_text(text: str, size: int, color: Color, spacing: int = 2) -> pygame.Surface:
+    """Letter-spaced text (for small all-caps labels such as ``HOW TO PLAY``), cached."""
+    font = assets.font(size)
+    glyphs = [font.render(ch, True, color) for ch in text]
+    width = sum(g.get_width() for g in glyphs) + spacing * max(0, len(glyphs) - 1)
+    surf = pygame.Surface((max(1, width), font.get_height()), pygame.SRCALPHA)
+    x = 0
+    for g in glyphs:
+        surf.blit(g, (x, 0))
+        x += g.get_width() + spacing
+    return surf
+
+
+def draw_label(
+    surface: pygame.Surface, text: str, color: Color = MUTED, *, size: int = FONT_TINY, **anchor
+) -> pygame.Rect:
+    """A small letter-spaced caption, e.g. a section title inside a card."""
+    surf = tracked_text(text, size, tuple(color))
+    rect = surf.get_rect(**anchor)
+    surface.blit(surf, rect)
+    return rect
 
 
 def dim(surface: pygame.Surface, alpha: int = 160, color: Color = (8, 9, 18)) -> None:

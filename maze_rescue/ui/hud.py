@@ -1,4 +1,9 @@
-"""In-game heads-up display: top bar (rescued, bomb timer, active power) and power legend."""
+"""In-game heads-up display.
+
+Two slim bars frame the maze and never overlap it: the top bar (kids rescued,
+bomb timer, active power stats) and the bottom bar (power key chips and the
+other controls). :func:`view_rect` is the area left for the maze.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +16,8 @@ from maze_rescue import assets
 from maze_rescue.ui import theme
 
 HUD_HEIGHT = 64
+BOTTOM_HEIGHT = 40
+CHIP_FONT = theme.FONT_SMALL - 2
 ICON = 26
 MAX_ICONS = 10
 TIMER_WIDTH = 380
@@ -30,7 +37,7 @@ def draw_top_bar(
     """``power`` is ``(name, stats, colour)`` for the active solver, or ``None``."""
     width = surface.get_width()
     bar = pygame.Rect(0, 0, width, HUD_HEIGHT)
-    surface.blit(theme.veil(bar.size, theme.PANEL, 235), bar)
+    surface.fill(theme.PANEL, bar)  # opaque: the maze view starts below it
     pygame.draw.line(surface, theme.PANEL_BORDER, (0, HUD_HEIGHT - 1), (width, HUD_HEIGHT - 1))
     cy = HUD_HEIGHT // 2
     _draw_rescued(surface, rescued, total, (theme.SPACE_L, cy))
@@ -93,8 +100,10 @@ def _draw_timer(
 def _draw_power_chip(surface: pygame.Surface, power: tuple[str, str, theme.Color] | None, midright) -> None:
     x, cy = midright
     if power is None:
-        label = "No power active"
-        theme.draw_text(surface, label, theme.FONT_SMALL, theme.MUTED, midright=(x, cy))
+        r = theme.draw_text(surface, "for a path power", theme.FONT_SMALL, theme.MUTED, midright=(x, cy))
+        r = theme.draw_keycap(surface, "7", midright=(r.left - theme.SPACE_S, cy))
+        r = theme.draw_text(surface, "-", theme.FONT_SMALL, theme.MUTED, midright=(r.left - 3, cy))
+        theme.draw_keycap(surface, "1", midright=(r.left - 3, cy))
         return
     name, stats, color = power
     nw = theme.text_size(name, theme.FONT_SMALL)[0]
@@ -109,37 +118,59 @@ def _draw_power_chip(surface: pygame.Surface, power: tuple[str, str, theme.Color
     theme.draw_text(surface, stats, theme.FONT_TINY, theme.MUTED, topleft=(chip.left + 32, cy + 3))
 
 
-def draw_legend(
+def view_rect(size: tuple[int, int]) -> pygame.Rect:
+    """Screen area the maze is drawn in: everything between the top and bottom bars."""
+    w, h = size
+    return pygame.Rect(0, HUD_HEIGHT, w, h - HUD_HEIGHT - BOTTOM_HEIGHT)
+
+
+def bottom_bar_rect(size: tuple[int, int]) -> pygame.Rect:
+    w, h = size
+    return pygame.Rect(0, h - BOTTOM_HEIGHT, w, BOTTOM_HEIGHT)
+
+
+def draw_bottom_bar(
     surface: pygame.Surface,
     slots: Mapping[int, str],
     names: Mapping[str, str],
     active: str | None,
-    bottomright: tuple[int, int],
+    *,
+    minimap: bool = True,
 ) -> pygame.Rect:
-    """Bottom-right card listing the power keys plus the other controls."""
-    row_h = 24
-    extra = [("M", "Minimap"), ("P", "Pause")]
-    rows = len(slots) + len(extra)
-    rect = pygame.Rect(0, 0, 208, 40 + rows * row_h + 10)
-    rect.bottomright = bottomright
-    theme.draw_panel(surface, rect, radius=theme.RADIUS_S + 4, alpha=200)
-    theme.draw_text(surface, "POWERS", theme.FONT_TINY, theme.MUTED, topleft=(rect.left + 14, rect.top + 10))
-    theme.draw_text(surface, "show path", theme.FONT_TINY, theme.SUBTLE, topright=(rect.right - 14, rect.top + 10))
-    y = rect.top + 40
-    for number, key in slots.items():
-        color = theme.solver_color(key)
-        row = pygame.Rect(rect.left + 6, y - 2, rect.w - 12, row_h)
-        if key == active:
-            pygame.draw.rect(surface, theme.mix(theme.PANEL_LIGHT, color, 0.25), row, border_radius=6)
-        theme.draw_keycap(surface, str(number), midleft=(rect.left + 14, y + row_h // 2 - 2))
-        pygame.draw.circle(surface, color, (rect.left + 50, y + row_h // 2 - 2), 5)
-        text_color = theme.TEXT if key == active else theme.mix(theme.MUTED, theme.TEXT, 0.4)
-        theme.draw_text(surface, names[key], theme.FONT_SMALL - 2, text_color, midleft=(rect.left + 62, y + 10))
-        y += row_h
-    pygame.draw.line(surface, theme.PANEL_BORDER, (rect.left + 14, y + 2), (rect.right - 14, y + 2))
-    y += 6
-    for key, label in extra:
-        theme.draw_keycap(surface, key, midleft=(rect.left + 14, y + row_h // 2 - 2))
-        theme.draw_text(surface, label, theme.FONT_SMALL - 2, theme.MUTED, midleft=(rect.left + 62, y + 10))
-        y += row_h
+    """Slim strip under the maze: one key chip per power (the active one lit) plus the other controls."""
+    rect = bottom_bar_rect(surface.get_size())
+    items = tuple((number, key, names[key]) for number, key in slots.items())
+    surface.blit(_bottom_bar(rect.w, items, active, minimap), rect)
     return rect
+
+
+@theme.cached_surface
+def _bottom_bar(width: int, items: tuple[tuple[int, str, str], ...], active: str | None, minimap: bool):
+    """Rendered once per (active power, minimap on/off): the bar costs a single blit per frame."""
+    surf = pygame.Surface((width, BOTTOM_HEIGHT))
+    surf.fill(theme.PANEL)
+    pygame.draw.line(surf, theme.PANEL_BORDER, (0, 0), (width, 0))
+    cy = BOTTOM_HEIGHT // 2
+    x = theme.SPACE_L
+    x = theme.draw_label(surf, "POWERS", theme.SUBTLE, midleft=(x, cy)).right + theme.SPACE_M
+    for number, key, name in items:
+        color = theme.solver_color(key)
+        on = key == active
+        name_w = theme.text_size(name, CHIP_FONT)[0]
+        chip = pygame.Rect(x, cy - 13, 50 + name_w, 26)
+        if on:
+            pygame.draw.rect(surf, theme.mix(theme.PANEL_LIGHT, color, 0.3), chip, border_radius=13)
+            pygame.draw.rect(surf, color, chip, width=1, border_radius=13)
+        cap = theme.draw_keycap(surf, str(number), midleft=(chip.left + 4, cy))
+        pygame.draw.circle(surf, color, (cap.right + 9, cy), 4)
+        text = theme.TEXT if on else theme.mix(theme.MUTED, theme.TEXT, 0.25)
+        theme.draw_text(surf, name, CHIP_FONT, text, midleft=(cap.right + 18, cy))
+        x = chip.right + theme.SPACE_XS
+    right = width - theme.SPACE_L
+    for keys, label in ((("P",), "Pause"), (("M",), "Map" if minimap else "Map off")):
+        r = theme.draw_text(surf, label, CHIP_FONT, theme.MUTED, midright=(right, cy))
+        right = r.left - theme.SPACE_S
+        for k in keys:
+            right = theme.draw_keycap(surf, k, midright=(right, cy)).left - theme.SPACE_XS
+        right -= theme.SPACE_M
+    return surf.convert() if pygame.display.get_surface() is not None else surf
