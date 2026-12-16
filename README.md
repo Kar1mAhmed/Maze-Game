@@ -22,7 +22,7 @@
 
 - **Game:** guide the hero through a randomly generated maze and rescue every kid before the bomb goes off. When you're stuck, use an algorithm "power" to animate a search and reveal the route to the nearest kid.
 - **Algorithm Lab:** a guided, self-explaining visualizer. Watch one of **10 maze generators** build a maze, then race up to **4 path-finding algorithms** side by side on it. It ends with honest awards (*shortest path* vs *fewest cells explored*) and a one-sentence summary of who did best and why.
-- **Mud terrain:** make some cells cost more and watch Dijkstra and A\* find the *cheapest* path while BFS only finds the *shortest*. In the screenshot below, BFS's route costs 395 against 208 for Dijkstra and A\*.
+- **Mud terrain:** make some cells cost more and watch Dijkstra and A\* find the *cheapest* path while BFS only finds the *shortest*. In the screenshot below, BFS's route costs 145 against 119 for Dijkstra and A\*.
 - **Runs in the browser:** the same code is compiled to WebAssembly with [pygbag](https://github.com/pygame-web/pygbag) and hosted on GitHub Pages.
 - **Engineered properly:** pure-Python core with no pygame dependency, one event-stream interface shared by every algorithm, ~350 tests, and CI on Linux, Windows and macOS.
 
